@@ -1,0 +1,16 @@
+services:
+  hub:
+    image: ghcr.io/sakuralaaa/ai-explainer-hub:latest
+    container_name: ai-explainer-hub
+    restart: unless-stopped
+    ports:
+      - "${HUB_BIND:-127.0.0.1:8787}:8787"
+    environment:
+      HUB_PASSWORD: ${HUB_PASSWORD:?请在 .env 中设置 HUB_PASSWORD}
+      HUB_API_TOKEN: ${HUB_API_TOKEN:-}
+      HUB_SECRET_KEY: ${HUB_SECRET_KEY:-}
+      HUB_COOKIE_SECURE: ${HUB_COOKIE_SECURE:-auto}
+      HUB_SESSION_TTL_HOURS: ${HUB_SESSION_TTL_HOURS:-168}
+      HUB_MAX_UPLOAD_MB: ${HUB_MAX_UPLOAD_MB:-512}
+    volumes:
+      - ./data:/data

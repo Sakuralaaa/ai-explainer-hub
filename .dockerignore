@@ -1,0 +1,12 @@
+.git
+.github
+data
+*.db
+*.db-shm
+*.db-wal
+__pycache__
+*.pyc
+.env
+.venv
+web/node_modules
+web/dist

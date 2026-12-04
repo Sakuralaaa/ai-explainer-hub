@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #fff8ec;
+  --paper: #fffdf7;
+  --ink: #1f2430;
+  --ink-soft: #5b6475;
+  --accent: #ff6b35;
+  --accent-2: #2ec4b6;
+  --accent-3: #ffbf3c;
+}
+
+.checkerboard {
+  background-color: #f3efe6;
+  background-image:
+    linear-gradient(45deg, #e5dfd2 25%, transparent 25%),
+    linear-gradient(-45deg, #e5dfd2 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5dfd2 75%),
+    linear-gradient(-45deg, transparent 75%, #e5dfd2 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.card-editorial {
+  background: var(--paper);
+  border: 1.5px solid #1f2430;
+  box-shadow: 3px 3px 0 #1f2430;
+}
+
+.card-soft {
+  background: var(--paper);
+  border: 1px solid #e6dcc8;
+}

@@ -43,7 +43,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Explainer Hub", version="0.3.1", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="AI Explainer Hub", version="0.3.2", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(mcp.router)
 
 
@@ -145,7 +145,7 @@ class BatchReviewBody(BaseModel):
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.1"}
+    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.2"}
 
 
 @app.get("/api/stats")

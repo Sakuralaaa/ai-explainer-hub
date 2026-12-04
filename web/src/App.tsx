@@ -54,7 +54,7 @@ export function App() {
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
           <a href={paths.home()} className="flex items-center gap-2.5 font-semibold">
             <BrandMark size={28} />
-            <span className="text-[15px]">成片库</span>
+            <span className="text-[15px]">Explainer Studio</span>
           </a>
           <IconButton label="设置" onClick={() => setSettingsOpen(true)}>
             <Settings className="h-[18px] w-[18px]" />

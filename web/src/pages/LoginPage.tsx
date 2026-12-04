@@ -30,7 +30,7 @@ export function LoginPage({ onDone }: { onDone: () => void }) {
         <div className="flex flex-col items-center gap-3 text-center">
           <BrandMark size={52} />
           <div>
-            <h1 className="text-xl font-semibold">成片库</h1>
+            <h1 className="text-xl font-semibold">Explainer Studio</h1>
             <p className="mt-1 text-sm text-[var(--text-muted)]">看成片、审镜头，助手们接着干活</p>
           </div>
         </div>

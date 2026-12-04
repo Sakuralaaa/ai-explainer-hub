@@ -16,6 +16,7 @@ export interface Series {
   episode_count?: number;
   waiting_review_count?: number;
   series_asset_count?: number;
+  anchor_id?: string | null;
   assets?: Asset[];
 }
 

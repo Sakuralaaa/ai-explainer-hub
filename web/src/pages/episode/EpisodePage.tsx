@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
-import { ChevronLeft } from "lucide-react";
 import type { Comment, Episode, StageMeta } from "../../lib/types";
 import { api, ApiError } from "../../lib/api";
 import { EPISODE_GROUPS, EPISODE_UPLOAD_TARGETS, groupVersions, isShotImage, parseChapters, parseShots } from "../../lib/assets";
@@ -9,6 +8,7 @@ import { useLive } from "../../lib/live";
 import { paths, setQuery } from "../../lib/router";
 import { useToast } from "../../lib/toast";
 import { AssetBrowser } from "../../components/AssetBrowser";
+import { Breadcrumbs } from "../../components/Breadcrumbs";
 import { Chip } from "../../ui/Chip";
 import { Empty, Skeleton } from "../../ui/Card";
 import { Tabs } from "../../ui/Tabs";
@@ -26,7 +26,17 @@ const TABS: Tab[] = ["shots", "assets", "docs", "progress"];
 const VIDEO_ORDER = Object.keys(VIDEO_NAMES);
 const COVER_ORDER = ["publish/cover.jpg", "out/cover.png", "out/cover.jpg", "public/assets/shots/cover-bg.png"];
 
-export default function EpisodePage({ episodeId, stages, query }: { episodeId: string; stages: StageMeta[]; query: URLSearchParams }) {
+export default function EpisodePage({
+  seriesId,
+  slug,
+  stages,
+  query,
+}: {
+  seriesId: string;
+  slug: string;
+  stages: StageMeta[];
+  query: URLSearchParams;
+}) {
   const toast = useToast();
   const [ep, setEp] = useState<Episode | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);
@@ -38,10 +48,11 @@ export default function EpisodePage({ episodeId, stages, query }: { episodeId: s
 
   async function load() {
     try {
-      const [detail, c, d] = await Promise.all([
-        api.getEpisode(episodeId),
-        api.listComments(episodeId),
-        api.getDocs(episodeId, ["publish/bilibili.md", "shots.json"]),
+      const detail = await api.getEpisode(slug, seriesId);
+      if (detail.series_id !== seriesId) throw new ApiError(404, "not found");
+      const [c, d] = await Promise.all([
+        api.listComments(detail.id),
+        api.getDocs(detail.id, ["publish/bilibili.md", "shots.json"]),
       ]);
       setEp(detail);
       setComments(c.comments);
@@ -52,15 +63,15 @@ export default function EpisodePage({ episodeId, stages, query }: { episodeId: s
     }
   }
 
-  const reloadComments = () => api.listComments(episodeId).then((c) => setComments(c.comments));
+  const reloadComments = () => (ep ? api.listComments(ep.id).then((c) => setComments(c.comments)) : load());
 
   useEffect(() => {
     window.scrollTo(0, 0);
     load();
-  }, [episodeId]);
+  }, [seriesId, slug]);
 
   useLive((c) => {
-    if (c.full || c.episode_ids.includes(ep?.id ?? episodeId)) load();
+    if (c.full || (ep && c.episode_ids.includes(ep.id))) load();
   });
 
   const groups = useMemo(() => groupVersions(ep?.assets || []), [ep?.assets]);
@@ -96,7 +107,7 @@ export default function EpisodePage({ episodeId, stages, query }: { episodeId: s
 
   if (missing) {
     return (
-      <Empty action={<a href={paths.home()} className="text-sm text-[var(--accent)] hover:underline">回到成片库</a>}>
+      <Empty action={<a href={paths.series(seriesId)} className="text-sm text-[var(--accent)] hover:underline">回到项目</a>}>
         找不到这一期，可能已经被删除了
       </Empty>
     );
@@ -118,16 +129,13 @@ export default function EpisodePage({ episodeId, stages, query }: { episodeId: s
   return (
     <div className="space-y-6">
       <header className="space-y-2">
-        <div className="flex items-center gap-1 text-sm text-[var(--text-muted)]">
-          <a href={paths.home()} className="inline-flex items-center hover:text-[var(--text-primary)]">
-            <ChevronLeft className="h-4 w-4" />
-            成片库
-          </a>
-          <span>/</span>
-          <a href={paths.series(ep.series_id)} className="truncate hover:text-[var(--text-primary)]">
-            {ep.series_name}
-          </a>
-        </div>
+        <Breadcrumbs
+          items={[
+            { label: "项目", href: paths.home() },
+            { label: ep.series_name || ep.series_id, href: paths.series(ep.series_id) },
+            { label: `第 ${ep.episode_no} 期` },
+          ]}
+        />
         <h1 className="text-xl font-semibold leading-snug sm:text-2xl">{ep.title}</h1>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--text-muted)]">
           <span>第 {ep.episode_no} 期</span>

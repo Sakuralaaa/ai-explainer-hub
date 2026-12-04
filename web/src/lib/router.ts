@@ -1,22 +1,42 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 /**
- * Tiny hash router: #/ (成片库), #/series/<id>, #/ep/<id>?tab=…&v=…&t=…
+ * Tiny hash router, three levels:
+ *   #/                         项目列表
+ *   #/s/<seriesId>             项目页（分集封面墙 / 系列素材 / 风格说明）
+ *   #/s/<seriesId>/e/<slug>    分集页（默认是成品播放器）?tab=…&v=…&t=…
+ * Old links (#/?s=…, #/series/<id>, #/ep/<id>) are redirected.
  * Hash routing needs no server rewrite rules and keeps refresh / bookmarks working.
  */
 export type Route =
   | { name: "home"; query: URLSearchParams }
   | { name: "series"; id: string; query: URLSearchParams }
-  | { name: "episode"; id: string; query: URLSearchParams };
+  | { name: "episode"; seriesId: string; slug: string; query: URLSearchParams }
+  | { name: "legacyEpisode"; id: string; query: URLSearchParams };
 
 function parse(hash: string): Route {
   const raw = hash.replace(/^#/, "") || "/";
   const [path, qs = ""] = raw.split("?");
   const query = new URLSearchParams(qs);
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  if (parts[0] === "s" && parts[1] && parts[2] === "e" && parts[3])
+    return { name: "episode", seriesId: parts[1], slug: parts[3], query };
+  if (parts[0] === "s" && parts[1]) return { name: "series", id: parts[1], query };
+  // legacy links
   if (parts[0] === "series" && parts[1]) return { name: "series", id: parts[1], query };
-  if (parts[0] === "ep" && parts[1]) return { name: "episode", id: parts[1], query };
+  if (parts[0] === "ep" && parts[1]) return { name: "legacyEpisode", id: parts[1], query };
+  if (parts.length === 0 && query.get("s")) return { name: "series", id: query.get("s")!, query: new URLSearchParams() };
   return { name: "home", query };
+}
+
+/** Canonical hash for a route that arrived through an old-style link, or null. */
+export function legacyRedirect(hash: string): string | null {
+  const raw = hash.replace(/^#/, "") || "/";
+  const [path, qs = ""] = raw.split("?");
+  const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
+  if (parts[0] === "series" && parts[1]) return href(`/s/${encodeURIComponent(parts[1])}`, Object.fromEntries(new URLSearchParams(qs)));
+  if (parts.length === 0 && new URLSearchParams(qs).get("s")) return paths.series(new URLSearchParams(qs).get("s")!);
+  return null;
 }
 
 function subscribe(cb: () => void) {
@@ -25,6 +45,14 @@ function subscribe(cb: () => void) {
 }
 
 const getHash = () => window.location.hash;
+
+export function useLegacyRedirect() {
+  const hash = useSyncExternalStore(subscribe, getHash, getHash);
+  useEffect(() => {
+    const to = legacyRedirect(hash);
+    if (to) navigate(to, true);
+  }, [hash]);
+}
 
 export function useRoute(): Route {
   const hash = useSyncExternalStore(subscribe, getHash, getHash);
@@ -39,10 +67,10 @@ export function href(path: string, query?: Record<string, string | number | unde
 }
 
 export const paths = {
-  home: (series?: string) => href("/", { s: series }),
-  series: (id: string) => href(`/series/${encodeURIComponent(id)}`),
-  episode: (id: string, query?: Record<string, string | number | undefined>) =>
-    href(`/ep/${encodeURIComponent(id)}`, query),
+  home: () => href("/"),
+  series: (id: string, query?: Record<string, string | number | undefined>) => href(`/s/${encodeURIComponent(id)}`, query),
+  episode: (ep: { series_id: string; slug: string }, query?: Record<string, string | number | undefined>) =>
+    href(`/s/${encodeURIComponent(ep.series_id)}/e/${encodeURIComponent(ep.slug)}`, query),
 };
 
 export function navigate(to: string, replace = false) {

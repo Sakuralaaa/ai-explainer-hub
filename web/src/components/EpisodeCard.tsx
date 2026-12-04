@@ -9,7 +9,7 @@ import { Thumb } from "../ui/Thumb";
 export function EpisodeCard({ ep, showSeries = true }: { ep: Episode; showSeries?: boolean }) {
   const chip = episodeChip(ep);
   return (
-    <a href={paths.episode(ep.id)} className="group block cv-auto focus-visible:outline-none">
+    <a href={paths.episode(ep)} className="group block cv-auto focus-visible:outline-none">
       <div className="relative aspect-video overflow-hidden rounded-xl bg-[var(--bg-subtle)] ring-1 ring-[var(--border)] transition group-hover:ring-[var(--border-strong)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--accent)]">
         {ep.cover_id ? (
           <Thumb id={ep.cover_id} alt={ep.title} width={480} className="h-full w-full transition duration-300 group-hover:scale-[1.02]" />

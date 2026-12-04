@@ -148,7 +148,7 @@ def list_series_all() -> list[dict[str, Any]]:
             ORDER BY s.updated_at DESC
             """
         ).fetchall()
-        return [
+        out = [
             serialize_series(
                 r,
                 {
@@ -159,6 +159,27 @@ def list_series_all() -> list[dict[str, Any]]:
             )
             for r in rows
         ]
+        anchors = _series_anchor_ids(conn)
+        for item in out:
+            item["anchor_id"] = anchors.get(item["id"])
+        return out
+
+
+def _series_anchor_ids(conn: sqlite3.Connection) -> dict[str, str]:
+    """One representative image per series: a style anchor first, then any shared image."""
+    rows = conn.execute(
+        """
+        SELECT series_id, id FROM assets
+        WHERE scope = 'series' AND is_active = 1 AND mime_type LIKE 'image/%'
+        ORDER BY series_id,
+                 CASE category WHEN 'style_anchor' THEN 0 WHEN 'character_sheet' THEN 1 ELSE 2 END,
+                 logical_path ASC
+        """
+    ).fetchall()
+    out: dict[str, str] = {}
+    for r in rows:
+        out.setdefault(r["series_id"], r["id"])
+    return out
 
 
 def get_series_by_id(series_id: str) -> dict[str, Any]:

@@ -595,7 +595,7 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
-                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.0"},
+                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.1"},
                     "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。",
                 },
             }

@@ -47,7 +47,8 @@ export const api = {
 
   listEpisodes: (seriesId?: string) =>
     req<{ episodes: Episode[] }>(seriesId ? `/api/episodes?series_id=${enc(seriesId)}` : "/api/episodes"),
-  getEpisode: (id: string) => req<Episode>(`/api/episodes/${enc(id)}?include_docs=false`),
+  getEpisode: (ref: string, seriesId?: string) =>
+    req<Episode>(`/api/episodes/${enc(ref)}?include_docs=false${seriesId ? `&series_id=${enc(seriesId)}` : ""}`),
   getDocs: (id: string, keys?: string[]) =>
     req<{ docs: Record<string, string> }>(
       `/api/episodes/${enc(id)}/docs${keys?.length ? `?keys=${enc(keys.join(","))}` : ""}`

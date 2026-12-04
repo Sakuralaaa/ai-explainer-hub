@@ -1,20 +1,58 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight, Clapperboard } from "lucide-react";
 import { api } from "../lib/api";
 import { useLive } from "../lib/live";
-import { navigate, paths } from "../lib/router";
+import { paths } from "../lib/router";
+import { timeAgo } from "../lib/format";
 import type { Episode, Series } from "../lib/types";
 import { useToast } from "../lib/toast";
-import { EpisodeCard } from "../components/EpisodeCard";
 import { Empty, Skeleton } from "../ui/Card";
-import { FilterPill } from "../ui/Chip";
 import { Thumb } from "../ui/Thumb";
 
-export function HomePage({ seriesFilter }: { seriesFilter: string }) {
+interface ProjectCardData {
+  series: Series;
+  coverId: string | null;
+  count: number;
+  waiting: number;
+  latest: Episode | null;
+}
+
+function ProjectCard({ p }: { p: ProjectCardData }) {
+  const { series: s } = p;
+  return (
+    <a href={paths.series(s.id)} className="group block cv-auto focus-visible:outline-none">
+      <div className="relative aspect-video overflow-hidden rounded-2xl bg-[var(--bg-subtle)] ring-1 ring-[var(--border)] transition group-hover:ring-[var(--border-strong)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--accent)]">
+        {p.coverId ? (
+          <Thumb id={p.coverId} alt={s.name} width={640} className="h-full w-full transition duration-300 group-hover:scale-[1.02]" />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[var(--bg-subtle)] to-[var(--bg-app)] text-[var(--text-muted)]">
+            <Clapperboard className="h-9 w-9 opacity-50" />
+          </div>
+        )}
+        <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/70 px-2 py-0.5 text-xs text-white">{p.count ? `共 ${p.count} 期` : "还没有分集"}</span>
+        {p.waiting > 0 && (
+          <span className="absolute left-2.5 top-2.5 rounded-md bg-amber-500 px-2 py-0.5 text-xs font-medium text-white shadow-sm">
+            {p.waiting} 期待我确认
+          </span>
+        )}
+      </div>
+      <div className="mt-3 space-y-1 px-0.5">
+        <h3 className="truncate text-[15px] font-semibold text-[var(--text-primary)]">{s.name}</h3>
+        {s.description && <p className="line-clamp-2 text-sm leading-snug text-[var(--text-secondary)]">{s.description}</p>}
+        {p.latest && (
+          <p className="truncate text-xs text-[var(--text-muted)]">
+            最新：第 {p.latest.episode_no} 期 · {p.latest.title} · {timeAgo(p.latest.updated_at)}
+          </p>
+        )}
+      </div>
+    </a>
+  );
+}
+
+export function HomePage() {
   const toast = useToast();
   const [episodes, setEpisodes] = useState<Episode[] | null>(null);
-  const [series, setSeries] = useState<Series[]>([]);
-  const [q, setQ] = useState("");
+  const [series, setSeries] = useState<Series[] | null>(null);
 
   async function load() {
     try {
@@ -31,24 +69,36 @@ export function HomePage({ seriesFilter }: { seriesFilter: string }) {
   }, []);
   useLive(() => load());
 
-  const visible = useMemo(() => {
-    let list = episodes || [];
-    if (seriesFilter) list = list.filter((e) => e.series_id === seriesFilter).sort((a, b) => b.episode_no - a.episode_no);
-    const kw = q.trim().toLowerCase();
-    if (kw) list = list.filter((e) => e.title.toLowerCase().includes(kw) || e.topic.toLowerCase().includes(kw));
-    return list;
-  }, [episodes, seriesFilter, q]);
+  const projects = useMemo<ProjectCardData[]>(() => {
+    if (!series || !episodes) return [];
+    const bySeries = new Map<string, Episode[]>();
+    for (const e of episodes) {
+      const list = bySeries.get(e.series_id);
+      if (list) list.push(e);
+      else bySeries.set(e.series_id, [e]);
+    }
+    const out = series.map((s) => {
+      const eps = (bySeries.get(s.id) || []).slice().sort((a, b) => b.episode_no - a.episode_no);
+      const withCover = eps.find((e) => e.cover_id);
+      return {
+        series: s,
+        coverId: withCover?.cover_id || s.anchor_id || null,
+        count: eps.length || s.episode_count || 0,
+        waiting: eps.filter((e) => e.checkpoint_status === "waiting_review").length,
+        latest: eps[0] || null,
+      };
+    });
+    // 最近有动静的项目排前面
+    const stamp = (p: ProjectCardData) => [p.series.updated_at, ...(bySeries.get(p.series.id) || []).map((e) => e.updated_at)].sort().pop() || "";
+    return out.sort((a, b) => stamp(b).localeCompare(stamp(a)));
+  }, [series, episodes]);
 
-  const waiting = useMemo(
-    () => (episodes || []).filter((e) => e.checkpoint_status === "waiting_review" && (!seriesFilter || e.series_id === seriesFilter)),
-    [episodes, seriesFilter]
-  );
-  const current = series.find((s) => s.id === seriesFilter);
+  const waiting = useMemo(() => (episodes || []).filter((e) => e.checkpoint_status === "waiting_review"), [episodes]);
 
-  if (!episodes) {
+  if (!episodes || !series) {
     return (
-      <div className="grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-3 lg:grid-cols-4">
-        {Array.from({ length: 8 }).map((_, i) => (
+      <div className="grid gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+        {Array.from({ length: 6 }).map((_, i) => (
           <Skeleton key={i} className="aspect-video" />
         ))}
       </div>
@@ -58,22 +108,22 @@ export function HomePage({ seriesFilter }: { seriesFilter: string }) {
   return (
     <div className="space-y-8">
       {waiting.length > 0 && (
-        <section aria-label="待我确认" className="rounded-2xl bg-amber-500/[0.07] p-4 ring-1 ring-amber-500/20 sm:p-5">
-          <h2 className="mb-3 text-sm font-semibold text-amber-800 dark:text-amber-300">待我确认 · {waiting.length}</h2>
-          <div className="flex gap-3 overflow-x-auto pb-1">
+        <section aria-label="待我确认" className="rounded-2xl bg-amber-500/[0.07] p-3 ring-1 ring-amber-500/20 sm:p-4">
+          <h2 className="mb-2.5 text-sm font-semibold text-amber-800 dark:text-amber-300">待我确认 · {waiting.length}</h2>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
             {waiting.map((e) => (
               <a
                 key={e.id}
-                href={paths.episode(e.id)}
-                className="flex w-72 shrink-0 items-center gap-3 rounded-xl bg-[var(--bg-surface)] p-2 ring-1 ring-[var(--border)] transition hover:ring-[var(--border-strong)]"
+                href={paths.episode(e)}
+                className="flex w-64 shrink-0 items-center gap-2.5 rounded-xl bg-[var(--bg-surface)] p-1.5 ring-1 ring-[var(--border)] transition hover:ring-[var(--border-strong)]"
               >
-                <div className="aspect-video w-24 shrink-0 overflow-hidden rounded-lg">
+                <div className="aspect-video w-20 shrink-0 overflow-hidden rounded-lg">
                   {e.cover_id ? <Thumb id={e.cover_id} alt="" width={160} className="h-full w-full" /> : <div className="h-full w-full bg-[var(--bg-subtle)]" />}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium">{e.title}</div>
                   <div className="mt-0.5 truncate text-xs text-[var(--text-muted)]">
-                    第 {e.episode_no} 期 · {e.series_name}
+                    {e.series_name} · 第 {e.episode_no} 期
                   </div>
                 </div>
                 <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
@@ -84,43 +134,13 @@ export function HomePage({ seriesFilter }: { seriesFilter: string }) {
       )}
 
       <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="-mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0">
-            <FilterPill active={!seriesFilter} onClick={() => navigate(paths.home(), true)} count={episodes.length}>
-              全部
-            </FilterPill>
-            {series.map((s) => (
-              <FilterPill key={s.id} active={seriesFilter === s.id} onClick={() => navigate(paths.home(s.id), true)} count={s.episode_count}>
-                {s.name}
-              </FilterPill>
-            ))}
-          </div>
-          <label className="relative block sm:w-56">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-            <input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="搜索标题"
-              className="h-9 w-full rounded-full bg-[var(--bg-surface)] pl-9 pr-3 text-sm ring-1 ring-[var(--border)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-            />
-          </label>
-        </div>
-
-        {current && (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--text-secondary)]">
-            <span className="min-w-0 truncate">{current.description || current.name}</span>
-            <a href={paths.series(current.id)} className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)] hover:underline">
-              系列素材与风格 <ChevronRight className="h-4 w-4" />
-            </a>
-          </div>
-        )}
-
-        {visible.length === 0 ? (
-          <Empty>{q ? "没有找到匹配的视频" : "这里还没有视频。助手开始做第一期后会出现在这里。"}</Empty>
+        <h1 className="text-lg font-semibold">项目</h1>
+        {projects.length === 0 ? (
+          <Empty>还没有项目。助手开始做第一期后会出现在这里。</Empty>
         ) : (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
-            {visible.map((e) => (
-              <EpisodeCard key={e.id} ep={e} showSeries={!seriesFilter} />
+          <div className="grid gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+            {projects.map((p) => (
+              <ProjectCard key={p.series.id} p={p} />
             ))}
           </div>
         )}

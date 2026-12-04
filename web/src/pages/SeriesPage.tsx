@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, ChevronLeft } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowDownUp, ChevronDown, Search } from "lucide-react";
 import type { Episode, Series } from "../lib/types";
 import { api, ApiError } from "../lib/api";
 import { SERIES_GROUPS, SERIES_UPLOAD_TARGETS } from "../lib/assets";
@@ -9,12 +9,22 @@ import { useRoute } from "../lib/router";
 import { nudgeLive } from "../lib/live";
 import { useToast } from "../lib/toast";
 import { AssetBrowser } from "../components/AssetBrowser";
+import { Breadcrumbs } from "../components/Breadcrumbs";
 import { EpisodeCard } from "../components/EpisodeCard";
 import { MarkdownViewer } from "../components/MarkdownViewer";
 import { Button } from "../ui/Button";
 import { Card, Empty, Skeleton } from "../ui/Card";
 import { Input, TextArea } from "../ui/Field";
 import { Tabs } from "../ui/Tabs";
+import { FilterPill } from "../ui/Chip";
+
+type StatusFilter = "all" | "waiting" | "working" | "done";
+const STATUS_FILTERS: { id: StatusFilter; label: string; test: (e: Episode) => boolean }[] = [
+  { id: "all", label: "全部", test: () => true },
+  { id: "waiting", label: "待我确认", test: (e) => e.checkpoint_status === "waiting_review" },
+  { id: "working", label: "制作中", test: (e) => e.checkpoint_status === "working" || e.checkpoint_status === "changes_requested" },
+  { id: "done", label: "已完成", test: (e) => e.checkpoint_status === "approved" || e.checkpoint_status === "published" || e.video_kind === "final" },
+];
 
 type Tab = "assets" | "episodes" | "style";
 
@@ -89,7 +99,19 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [missing, setMissing] = useState(false);
   const t = route.query.get("tab") as Tab | null;
-  const tab: Tab = t === "episodes" || t === "style" ? t : "assets";
+  const tab: Tab = t === "assets" || t === "style" ? t : "episodes";
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState<StatusFilter>("all");
+  const desc = route.query.get("order") === "desc";
+
+  const visible = useMemo(() => {
+    const f = STATUS_FILTERS.find((x) => x.id === status)!;
+    const kw = q.trim().toLowerCase();
+    return episodes
+      .filter(f.test)
+      .filter((e) => !kw || e.title.toLowerCase().includes(kw) || e.topic.toLowerCase().includes(kw) || String(e.episode_no) === kw)
+      .sort((a, b) => (desc ? b.episode_no - a.episode_no : a.episode_no - b.episode_no));
+  }, [episodes, status, q, desc]);
 
   async function load() {
     try {
@@ -110,15 +132,18 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
     if (c.full || c.series_ids.includes(seriesId)) load();
   });
 
-  if (missing) return <Empty>找不到这个系列</Empty>;
+  if (missing)
+    return (
+      <Empty action={<a href={paths.home()} className="text-sm text-[var(--accent)] hover:underline">回到项目列表</a>}>
+        找不到这个项目
+      </Empty>
+    );
   if (!series) return <Skeleton className="h-64" />;
 
   return (
     <div className="space-y-6">
       <header className="space-y-2">
-        <a href={paths.home(series.id)} className="inline-flex items-center text-sm text-[var(--text-muted)] hover:text-[var(--text-primary)]">
-          <ChevronLeft className="h-4 w-4" /> 成片库
-        </a>
+        <Breadcrumbs items={[{ label: "项目", href: paths.home() }, { label: series.name }]} />
         <h1 className="text-xl font-semibold sm:text-2xl">{series.name}</h1>
         {series.description && <p className="text-sm text-[var(--text-secondary)]">{series.description}</p>}
       </header>
@@ -126,10 +151,10 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
       <div className="space-y-5">
         <Tabs<Tab>
           value={tab}
-          onChange={(v) => setQuery({ tab: v === "assets" ? undefined : v })}
+          onChange={(v) => setQuery({ tab: v === "episodes" ? undefined : v })}
           items={[
-            { id: "assets", label: "系列素材" },
             { id: "episodes", label: `分集 ${episodes.length}` },
+            { id: "assets", label: "系列素材" },
             { id: "style", label: "风格说明" },
           ]}
         />
@@ -144,13 +169,51 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
         )}
         {tab === "episodes" &&
           (episodes.length ? (
-            <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
-              {episodes.map((e) => (
-                <EpisodeCard key={e.id} ep={e} showSeries={false} />
-              ))}
+            <div className="space-y-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="-mx-4 flex gap-2 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+                  {STATUS_FILTERS.map((f) => {
+                    const n = episodes.filter(f.test).length;
+                    if (f.id !== "all" && n === 0) return null;
+                    return (
+                      <FilterPill key={f.id} active={status === f.id} onClick={() => setStatus(f.id)} count={n}>
+                        {f.label}
+                      </FilterPill>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setQuery({ order: desc ? undefined : "desc" })}
+                    className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-3 text-xs text-[var(--text-secondary)] ring-1 ring-[var(--border)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <ArrowDownUp className="h-3.5 w-3.5" />
+                    {desc ? "最新在前" : "第 1 期在前"}
+                  </button>
+                  <label className="relative block flex-1 sm:w-52 sm:flex-none">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      value={q}
+                      onChange={(e) => setQ(e.target.value)}
+                      placeholder="搜索这个项目"
+                      className="h-9 w-full rounded-full bg-[var(--bg-surface)] pl-9 pr-3 text-sm ring-1 ring-[var(--border)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                    />
+                  </label>
+                </div>
+              </div>
+              {visible.length ? (
+                <div className="grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4">
+                  {visible.map((e) => (
+                    <EpisodeCard key={e.id} ep={e} showSeries={false} />
+                  ))}
+                </div>
+              ) : (
+                <Empty>没有符合条件的分集</Empty>
+              )}
             </div>
           ) : (
-            <Empty>这个系列还没有分集</Empty>
+            <Empty>这个项目还没有分集。助手开始做第一期后会出现在这里。</Empty>
           ))}
         {tab === "style" && (
           <Card className="p-5">

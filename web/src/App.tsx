@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 import { Settings } from "lucide-react";
 import { api } from "./lib/api";
 import { startLive, stopLive } from "./lib/live";
-import { paths, useRoute } from "./lib/router";
+import { paths, useLegacyRedirect, useRoute } from "./lib/router";
 import type { StageMeta } from "./lib/types";
 import { BrandMark } from "./components/BrandMark";
 import { IconButton } from "./ui/Button";
@@ -10,16 +10,18 @@ import { Skeleton } from "./ui/Card";
 import { LoginPage } from "./pages/LoginPage";
 import { HomePage } from "./pages/HomePage";
 
-// Route-level code splitting: the cover wall loads first, everything else on demand.
+// Route-level code splitting: the project list loads first, everything else on demand.
 const EpisodePage = lazy(() => import("./pages/episode/EpisodePage"));
 const SeriesPage = lazy(() => import("./pages/SeriesPage"));
 const SettingsModal = lazy(() => import("./pages/SettingsModal"));
+const LegacyEpisodeRedirect = lazy(() => import("./pages/LegacyEpisodeRedirect"));
 
 export function App() {
   const [auth, setAuth] = useState<"loading" | "in" | "out">("loading");
   const [stages, setStages] = useState<StageMeta[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const route = useRoute();
+  useLegacyRedirect();
 
   async function check() {
     try {
@@ -62,9 +64,12 @@ export function App() {
 
       <main className="mx-auto max-w-7xl px-4 pb-24 pt-5 sm:px-6 sm:pt-8">
         <Suspense fallback={<Skeleton className="h-[60vh]" />}>
-          {route.name === "home" && <HomePage seriesFilter={route.query.get("s") || ""} />}
+          {route.name === "home" && <HomePage />}
           {route.name === "series" && <SeriesPage key={route.id} seriesId={route.id} />}
-          {route.name === "episode" && <EpisodePage key={route.id} episodeId={route.id} stages={stages} query={route.query} />}
+          {route.name === "episode" && (
+            <EpisodePage key={`${route.seriesId}/${route.slug}`} seriesId={route.seriesId} slug={route.slug} stages={stages} query={route.query} />
+          )}
+          {route.name === "legacyEpisode" && <LegacyEpisodeRedirect id={route.id} query={route.query} />}
         </Suspense>
       </main>
 

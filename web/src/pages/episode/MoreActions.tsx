@@ -30,7 +30,7 @@ export function MoreActions({ ep, onChanged }: { ep: Episode; onChanged: () => v
     try {
       await api.deleteEpisode(ep.id);
       toast("success", "已删除");
-      navigate(paths.home(), true);
+      navigate(paths.series(ep.series_id), true);
     } catch (e) {
       toast("error", (e as Error).message);
     }

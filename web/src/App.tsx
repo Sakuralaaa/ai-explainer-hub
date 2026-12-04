@@ -13,10 +13,10 @@ import {
   X,
 } from "lucide-react";
 import { api, formatTime } from "./api";
-import { AssetGrid } from "./components/AssetGrid";
+import { AssetGrid, AssetUploadForm, CollapsibleSection } from "./components/AssetGrid";
 import { EpisodeView } from "./components/EpisodeView";
 import { SettingsModal } from "./components/SettingsModal";
-import type { CheckpointStatus, Episode, Series, StageMeta } from "./types";
+import type { Asset, CheckpointStatus, Episode, Series, StageMeta } from "./types";
 
 const DEFAULT_SERIES_JSON = {
   name: "AI 大白话",
@@ -75,6 +75,7 @@ export function App() {
   const [neTitle, setNeTitle] = useState("");
   const [neTopic, setNeTopic] = useState("");
   const [neNo, setNeNo] = useState("");
+  const [seriesUploadOpen, setSeriesUploadOpen] = useState(false);
 
   async function checkAuth() {
     try {
@@ -503,23 +504,94 @@ export function App() {
                 </div>
               )}
 
-              {/* Tab: Series Permanent Assets */}
-              {seriesTab === "assets" && (
-                <div className="space-y-3">
-                  <div className="rounded-xl bg-[#2EC4B6]/10 border border-[#2EC4B6]/30 px-4 py-2.5 text-xs text-[#126E65]">
-                    这里存放跨期永久复用的资产：<strong>风格锚点</strong>、<strong>角色设定图</strong>、
-                    <strong>透明底角色姿势库</strong>、<strong>通用 BGM</strong>。任何 Agent 拉取本系列任意一期时都会自动同步到本地{" "}
-                    <code className="font-mono">public/assets/series/</code>。
+              {/* Tab: Series Permanent Assets (Categorized Vault) */}
+              {seriesTab === "assets" && (() => {
+                const allSeriesAssets: Asset[] = activeSeries.assets || [];
+                const anchors = allSeriesAssets.filter((a) => a.category === "style_anchor");
+                const sheets = allSeriesAssets.filter((a) => a.category === "character_sheet");
+                const poses = allSeriesAssets.filter((a) => a.category === "character_pose");
+                const others = allSeriesAssets.filter(
+                  (a) => !["style_anchor", "character_sheet", "character_pose"].includes(a.category)
+                );
+                const uniqCount = (list: Asset[]) => new Set(list.map((a) => a.logical_path)).size;
+
+                return (
+                  <div className="space-y-4">
+                    <div className="rounded-xl bg-[#2EC4B6]/10 border border-[#2EC4B6]/30 px-4 py-2.5 text-xs text-[#126E65] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        跨期永久复用的系列资产库：任意 Agent 拉取本系列新的一期时，会自动同步到本地{" "}
+                        <code className="font-mono">public/assets/series/</code> 保持画风与角色完全一致。
+                      </span>
+                      <button
+                        onClick={() => setSeriesUploadOpen((v) => !v)}
+                        className="shrink-0 rounded-lg bg-[#FF6B35] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#e55a27]"
+                      >
+                        + 上传系列资产
+                      </button>
+                    </div>
+
+                    {seriesUploadOpen && (
+                      <AssetUploadForm
+                        scope="series"
+                        seriesId={activeSeries.id}
+                        defaultUploadPrefix="public/assets/series/characters/"
+                        onUploaded={() => loadAll(activeSeries.id)}
+                        onClose={() => setSeriesUploadOpen(false)}
+                      />
+                    )}
+
+                    <CollapsibleSection title="风格锚点（全系列画风基准）" count={uniqCount(anchors)} defaultOpen={true}>
+                      <AssetGrid
+                        assets={anchors}
+                        scope="series"
+                        seriesId={activeSeries.id}
+                        defaultUploadPrefix="public/assets/series/style/"
+                        emptyText="暂未上传风格锚点。"
+                        onChanged={() => loadAll(activeSeries.id)}
+                      />
+                    </CollapsibleSection>
+
+                    <CollapsibleSection title="角色设定图（三视图与表情基准）" count={uniqCount(sheets)} defaultOpen={true}>
+                      <AssetGrid
+                        assets={sheets}
+                        scope="series"
+                        seriesId={activeSeries.id}
+                        defaultUploadPrefix="public/assets/series/characters/"
+                        emptyText="暂未上传角色设定图。"
+                        onChanged={() => loadAll(activeSeries.id)}
+                      />
+                    </CollapsibleSection>
+
+                    <CollapsibleSection
+                      title="透明底角色姿势库（各期直接叠加动画）"
+                      count={uniqCount(poses)}
+                      badge="透明 PNG"
+                      defaultOpen={true}
+                    >
+                      <AssetGrid
+                        assets={poses}
+                        scope="series"
+                        seriesId={activeSeries.id}
+                        defaultUploadPrefix="public/assets/series/characters/"
+                        emptyText="暂未上传角色姿势图。"
+                        onChanged={() => loadAll(activeSeries.id)}
+                      />
+                    </CollapsibleSection>
+
+                    {others.length > 0 && (
+                      <CollapsibleSection title="BGM / 其他共享素材" count={uniqCount(others)} defaultOpen={false}>
+                        <AssetGrid
+                          assets={others}
+                          scope="series"
+                          seriesId={activeSeries.id}
+                          defaultUploadPrefix="public/assets/series/"
+                          onChanged={() => loadAll(activeSeries.id)}
+                        />
+                      </CollapsibleSection>
+                    )}
                   </div>
-                  <AssetGrid
-                    assets={activeSeries.assets || []}
-                    scope="series"
-                    seriesId={activeSeries.id}
-                    defaultUploadPrefix="public/assets/series/characters/"
-                    onChanged={() => loadAll(activeSeries.id)}
-                  />
-                </div>
-              )}
+                );
+              })()}
 
               {/* Tab: Series Config & USER_STYLE */}
               {seriesTab === "config" && (

@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   ArrowLeft,
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Code2,
   Download,
+  Eye,
   FileText,
   Film,
+  Frame,
+  Gauge,
+  History,
   Images,
   Lock,
   MessageSquareWarning,
@@ -15,26 +21,41 @@ import {
   RefreshCw,
   Save,
   Send,
-  Sparkles,
   Unlock,
   Upload,
 } from "lucide-react";
-import { api, formatBytes, formatTime } from "../api";
+import { api, formatBytes, formatTime, naturalCompare } from "../api";
 import type { ActivityLog, Asset, CheckpointStatus, Episode, StageMeta } from "../types";
-import {
-  AssetGrid,
-  AssetUploadForm,
-  AudioList,
-  CollapsibleSection,
-  naturalCompare,
-} from "./AssetGrid";
+import { AssetGrid, AudioList, CollapsibleSection, type ShotMeta } from "./AssetGrid";
+import { DropUploadModal } from "./DropUploadModal";
+import { MarkdownViewer } from "./MarkdownViewer";
 
-const STATUS_META: Record<CheckpointStatus, { label: string; cls: string }> = {
-  working: { label: "制作中", cls: "bg-slate-100 text-slate-700 border-slate-300" },
-  waiting_review: { label: "待你确认", cls: "bg-[#FFBF3C]/35 text-[#7A5200] border-[#FFBF3C]" },
-  approved: { label: "已批准继续", cls: "bg-[#2EC4B6]/20 text-[#126E65] border-[#2EC4B6]" },
-  changes_requested: { label: "需修改返工", cls: "bg-red-100 text-red-700 border-red-300" },
-  published: { label: "已发布", cls: "bg-emerald-100 text-emerald-800 border-emerald-300" },
+const STATUS_META: Record<CheckpointStatus, { label: string; cls: string; dot: string }> = {
+  working: {
+    label: "制作中",
+    cls: "bg-slate-500/12 text-slate-600 dark:text-slate-300 border-slate-500/25",
+    dot: "bg-slate-400",
+  },
+  waiting_review: {
+    label: "待你确认",
+    cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30",
+    dot: "bg-amber-500",
+  },
+  approved: {
+    label: "已批准继续",
+    cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    dot: "bg-emerald-500",
+  },
+  changes_requested: {
+    label: "需修改返工",
+    cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30",
+    dot: "bg-rose-500",
+  },
+  published: {
+    label: "已发布",
+    cls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30",
+    dot: "bg-indigo-500",
+  },
 };
 
 const DOC_GROUPS: { title: string; keys: string[] }[] = [
@@ -43,54 +64,76 @@ const DOC_GROUPS: { title: string; keys: string[] }[] = [
 ];
 
 const VIDEO_LABELS: Record<string, { label: string; priority: number }> = {
-  "out/final.mp4": { label: "最终成片 (final.mp4)", priority: 1 },
-  "out/shots/sample.mp4": { label: "30 秒样片 (sample.mp4)", priority: 2 },
-  "out/video.mp4": { label: "原始渲染 (video.mp4)", priority: 3 },
+  "out/final.mp4": { label: "最终成片", priority: 1 },
+  "out/shots/sample.mp4": { label: "30s 样片", priority: 2 },
+  "out/video.mp4": { label: "原始渲染", priority: 3 },
 };
 
 const COVER_LABELS: Record<string, { label: string; priority: number }> = {
-  "publish/cover.jpg": { label: "B 站发布封面 (JPG)", priority: 1 },
-  "out/cover.png": { label: "高清母版 (PNG)", priority: 2 },
-  "out/cover-guides.png": { label: "4:3 安全线检查", priority: 3 },
-  "public/assets/shots/cover-bg.png": { label: "封面纯背景", priority: 4 },
+  "publish/cover.jpg": { label: "发布 JPG", priority: 1 },
+  "out/cover.png": { label: "高清 PNG", priority: 2 },
+  "out/cover-guides.png": { label: "4:3 标尺", priority: 3 },
+  "public/assets/shots/cover-bg.png": { label: "纯背景", priority: 4 },
 };
+
+interface ChapterMark {
+  label: string;
+  ts: string;
+  seconds: number;
+}
+
+function parseChapters(bilibiliMd: string | undefined): ChapterMark[] {
+  if (!bilibiliMd) return [];
+  const out: ChapterMark[] = [];
+  for (const line of bilibiliMd.split(/\r?\n/)) {
+    const m = line.trim().match(/^(\d{2}):(\d{2})\s+(.+)$/);
+    if (m) {
+      const mins = parseInt(m[1], 10);
+      const secs = parseInt(m[2], 10);
+      out.push({ ts: `${m[1]}:${m[2]}`, seconds: mins * 60 + secs, label: m[3].trim() });
+    }
+  }
+  return out;
+}
 
 interface Props {
   episodeId: string;
   stages: StageMeta[];
   onBack: () => void;
   onListRefresh: () => void;
+  onToast: (kind: "success" | "error" | "info", msg: string) => void;
 }
 
-export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props) {
+export function EpisodeView({ episodeId, stages, onBack, onListRefresh, onToast }: Props) {
   const [ep, setEp] = useState<Episode | null>(null);
   const [activity, setActivity] = useState<ActivityLog[]>([]);
   const [tab, setTab] = useState<"delivery" | "shots" | "qc_audio" | "docs" | "handoff">("delivery");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [toast, setToast] = useState("");
 
-  // Spotlight selections
-  const [selectedVideoPath, setSelectedVideoPath] = useState<string>("");
-  const [selectedCoverPath, setSelectedCoverPath] = useState<string>("");
+  // Screening controls
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [selectedVideoPath, setSelectedVideoPath] = useState("");
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [selectedCoverPath, setSelectedCoverPath] = useState("");
+  const [show43Mask, setShow43Mask] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  // Editable fields
+  // Docs & review state
   const [handoffDraft, setHandoffDraft] = useState("");
   const [reviewNote, setReviewNote] = useState("");
   const [selectedDoc, setSelectedDoc] = useState("publish/bilibili.md");
+  const [docMode, setDocMode] = useState<"preview" | "edit">("preview");
   const [docDraft, setDocDraft] = useState("");
   const [newDocName, setNewDocName] = useState("");
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   async function load() {
     setLoading(true);
-    setError("");
     try {
       const [detail, act] = await Promise.all([
         api.getEpisode(episodeId),
-        api.listActivity({ episode_id: episodeId, limit: 40 }),
+        api.listActivity({ episode_id: episodeId, limit: 50 }),
       ]);
       setEp(detail);
       setActivity(act.activity);
@@ -109,7 +152,7 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
       setSelectedDoc(preferred);
       setDocDraft(docs[preferred] || "");
     } catch (e) {
-      setError((e as Error).message);
+      onToast("error", (e as Error).message);
     } finally {
       setLoading(false);
     }
@@ -119,33 +162,14 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
     load();
   }, [episodeId]);
 
-  function notify(msg: string) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2400);
-  }
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+  }, [playbackRate, selectedVideoPath]);
 
-  // Parse shots.json to map shot_id -> narration for easy review context
-  const shotSubtitleMap = useMemo(() => {
-    const map: Record<string, string> = {};
-    const raw = ep?.docs?.["shots.json"];
-    if (!raw) return map;
-    try {
-      const parsed = JSON.parse(raw);
-      for (const s of parsed?.shots || []) {
-        if (s?.id && s?.narration) map[String(s.id)] = String(s.narration);
-      }
-    } catch {
-      // ignore invalid json
-    }
-    return map;
-  }, [ep?.docs]);
-
-  // Partition episode assets cleanly by purpose!
   const buckets = useMemo(() => {
     const all = ep?.assets || [];
     const activeOnly = all.filter((a) => a.is_active);
 
-    // 1. Videos (sorted: final.mp4 -> sample.mp4 -> video.mp4 -> others)
     const videos = activeOnly
       .filter((a) => a.mime_type.startsWith("video/") || a.logical_path.endsWith(".mp4"))
       .sort((a, b) => {
@@ -154,7 +178,6 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
         return pa - pb || naturalCompare(a.logical_path, b.logical_path);
       });
 
-    // 2. Covers (sorted: publish/cover.jpg -> out/cover.png -> out/cover-guides.png -> cover-bg.png)
     const covers = activeOnly
       .filter(
         (a) =>
@@ -167,10 +190,8 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
         return pa - pb || naturalCompare(a.logical_path, b.logical_path);
       });
 
-    // 3. Subtitles (.srt)
     const subtitles = activeOnly.filter((a) => a.logical_path.endsWith(".srt"));
 
-    // 4. Shot illustrations (keep all versions so user can switch v1/v2!)
     const shotImages = all.filter(
       (a) =>
         (a.logical_path.startsWith("public/assets/shots/") ||
@@ -178,26 +199,20 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
         a.logical_path !== "public/assets/shots/cover-bg.png"
     );
 
-    // 5. QC contact sheets & previews
     const qcSheets = all.filter(
-      (a) =>
-        a.logical_path.startsWith("qc/sheet_") ||
-        a.logical_path.startsWith("qc/preview-")
+      (a) => a.logical_path.startsWith("qc/sheet_") || a.logical_path.startsWith("qc/preview-")
     );
 
-    // 6. QC per-shot midframes & single-shot renders
     const qcFrames = all.filter(
       (a) =>
         a.logical_path.startsWith("qc/frames/") ||
         (a.logical_path.startsWith("out/shots/") && a.mime_type.startsWith("image/"))
     );
 
-    // 7. Voice audio clips
     const audios = all.filter(
       (a) => a.logical_path.startsWith("audio/") || a.mime_type.startsWith("audio/")
     );
 
-    // 8. Anything else not covered above
     const coveredPaths = new Set([
       ...videos.map((a) => a.logical_path),
       ...covers.map((a) => a.logical_path),
@@ -212,7 +227,38 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
     return { videos, covers, subtitles, shotImages, qcSheets, qcFrames, audios, others };
   }, [ep?.assets]);
 
-  // Keep selected video/cover valid
+  // Combine shots.json narration + audio/vo/<shot>.mp3 URL
+  const shotMetaMap = useMemo(() => {
+    const map: Record<string, ShotMeta> = {};
+    const audioByShot: Record<string, string> = {};
+    for (const a of buckets.audios) {
+      if (!a.is_active) continue;
+      const base = (a.logical_path.split("/").pop() || "").replace(/\.[^.]+$/, "");
+      audioByShot[base] = a.url;
+    }
+    const raw = ep?.docs?.["shots.json"];
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        for (const s of parsed?.shots || []) {
+          if (!s?.id) continue;
+          const sid = String(s.id);
+          map[sid] = {
+            chapter: s.chapter,
+            narration: s.narration,
+            component: s.component,
+            audioUrl: audioByShot[sid],
+          };
+        }
+      } catch {
+        // ignore invalid json
+      }
+    }
+    return map;
+  }, [ep?.docs, buckets.audios]);
+
+  const chapters = useMemo(() => parseChapters(ep?.docs?.["publish/bilibili.md"]), [ep?.docs]);
+
   const activeVideo: Asset | undefined =
     buckets.videos.find((v) => v.logical_path === selectedVideoPath) || buckets.videos[0];
   const activeCover: Asset | undefined =
@@ -229,19 +275,25 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
   function switchDoc(key: string) {
     setSelectedDoc(key);
     setDocDraft(ep?.docs?.[key] || "");
+    setDocMode(key.endsWith(".md") ? "preview" : "edit");
+  }
+
+  function jumpToSecond(sec: number) {
+    if (!videoRef.current) return;
+    videoRef.current.currentTime = sec;
+    videoRef.current.play().catch(() => {});
   }
 
   async function updatePatch(patch: Record<string, unknown>, msg: string) {
     if (!ep) return;
     setSaving(true);
-    setError("");
     try {
       await api.patchEpisode(ep.id, patch);
       await load();
       onListRefresh();
-      notify(msg);
+      onToast("success", msg);
     } catch (e) {
-      setError((e as Error).message);
+      onToast("error", (e as Error).message);
     } finally {
       setSaving(false);
     }
@@ -254,23 +306,31 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
       await api.releaseEpisode(ep.id, {});
       await load();
       onListRefresh();
-      notify("已释放认领锁");
+      onToast("info", "已释放认领锁");
     } catch (e) {
-      setError((e as Error).message);
+      onToast("error", (e as Error).message);
     } finally {
       setSaving(false);
     }
   }
 
   if (loading && !ep) {
-    return <div className="p-8 text-sm text-[#5B6475]">加载分集数据中...</div>;
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="h-32 rounded-2xl studio-surface" />
+        <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
+          <div className="aspect-video rounded-2xl studio-surface" />
+          <div className="aspect-video rounded-2xl studio-surface" />
+        </div>
+      </div>
+    );
   }
   if (!ep) {
     return (
-      <div className="p-8 space-y-3">
-        <div className="text-sm text-red-600">{error || "未找到分集"}</div>
-        <button onClick={onBack} className="text-xs underline">
-          返回列表
+      <div className="studio-surface rounded-2xl p-10 text-center space-y-3">
+        <div className="text-sm text-[var(--text-secondary)]">未找到分集</div>
+        <button onClick={onBack} className="text-xs text-[var(--accent)] underline">
+          返回分集列表
         </button>
       </div>
     );
@@ -286,41 +346,42 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
 
   return (
     <div className="space-y-5">
-      {/* Compact Header Card */}
-      <div className="card-editorial rounded-2xl p-4 sm:p-5 space-y-3.5">
+      {/* Header Bar */}
+      <div className="studio-surface rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1.5 min-w-0">
             <button
               onClick={onBack}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#5B6475] hover:text-[#1F2430]"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition cursor-pointer"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
               返回分集列表
             </button>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md bg-[#FFBF3C] px-2 py-0.5 text-xs font-mono font-bold text-[#1F2430]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="rounded-lg bg-[var(--accent)] px-2 py-0.5 text-xs font-mono font-bold text-white">
                 EP{String(ep.episode_no).padStart(2, "0")}
               </span>
-              <h2 className="text-lg sm:text-xl font-bold">{ep.title}</h2>
-              <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${st.cls}`}>
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight">{ep.title}</h1>
+              <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${st.cls}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${st.dot}`} />
                 {st.label}
                 {ep.checkpoint_no ? ` · 确认点 ${ep.checkpoint_no}` : ""}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-[#5B6475]">
-              <span>阶段 {ep.stage}/9</span>
-              {ep.topic && <span>· 主题：{ep.topic}</span>}
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-muted)]">
+              <span className="font-mono">阶段 {ep.stage}/9</span>
+              {ep.topic && <span>· {ep.topic}</span>}
               <span>· 更新于 {formatTime(ep.updated_at)}</span>
               {ep.locked_by ? (
-                <span className="inline-flex items-center gap-1 rounded bg-[#FF6B35]/15 px-2 py-0.5 font-medium text-[#C94819]">
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-600 dark:text-amber-400">
                   <Lock className="h-3 w-3" />
-                  正由 {ep.locked_by} 认领
-                  <button onClick={forceUnlock} className="ml-1 underline hover:text-black">
-                    解锁
+                  {ep.locked_by} 正在作业
+                  <button onClick={forceUnlock} className="ml-1 underline hover:opacity-80 cursor-pointer">
+                    强制解锁
                   </button>
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 text-[#2EC4B6]">
+                <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                   <Unlock className="h-3 w-3" />
                   空闲，可接力
                 </span>
@@ -329,9 +390,17 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={`/api/episodes/${encodeURIComponent(ep.id)}/export-zip`}
+              className="inline-flex items-center gap-1.5 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold transition"
+              title="打包下载封面 + 字幕 + B 站发布包 + QC 报告 (.zip)"
+            >
+              <Archive className="h-3.5 w-3.5 text-[var(--accent)]" />
+              导出发布包
+            </a>
             <button
-              onClick={() => setUploadOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF6B35] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#e55a27]"
+              onClick={() => setUploadOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
               上传素材
@@ -340,17 +409,18 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
               onClick={() => {
                 navigator.clipboard.writeText(pullCmd);
                 setCopiedCmd(true);
+                onToast("info", "已复制 CLI 拉取命令");
                 setTimeout(() => setCopiedCmd(false), 1800);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2430] bg-white px-3 py-1.5 text-xs font-semibold hover:bg-[#FFF8EC]"
+              className="inline-flex items-center gap-1.5 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
               title={pullCmd}
             >
-              {copiedCmd ? <Check className="h-3.5 w-3.5 text-[#2EC4B6]" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
-              复制拉取命令
+              {copiedCmd ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+              拉取命令
             </button>
             <button
               onClick={load}
-              className="rounded-lg border border-[#E6DCC8] bg-white p-1.5 text-[#5B6475] hover:text-[#1F2430]"
+              className="rounded-lg studio-surface hover:border-[var(--border-strong)] p-1.5 text-[var(--text-secondary)] cursor-pointer"
               title="刷新"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -358,25 +428,22 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
           </div>
         </div>
 
-        {/* Review action bar */}
-        <div className="rounded-xl bg-[#FFF8EC] border border-[#E6DCC8] p-2.5 flex flex-col sm:flex-row gap-2 sm:items-center">
+        {/* Decision / Checkpoint Review Bar */}
+        <div className="rounded-xl studio-subtle p-2.5 flex flex-col sm:flex-row gap-2 sm:items-center">
           <input
             type="text"
             value={reviewNote}
             onChange={(e) => setReviewNote(e.target.value)}
-            placeholder="审片意见或返工说明（下个接力 Agent 会第一时间看到）..."
-            className="flex-1 rounded-lg border border-[#E6DCC8] bg-white px-3 py-1.5 text-xs"
+            placeholder="填写审片结论或返工指令（下任接力 Agent 会第一时间读取）..."
+            className="studio-input flex-1 rounded-lg px-3 py-1.5 text-xs"
           />
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-1.5 shrink-0">
             <button
               disabled={saving}
               onClick={() =>
-                updatePatch(
-                  { checkpoint_status: "approved", checkpoint_note: reviewNote },
-                  "已批准通过"
-                )
+                updatePatch({ checkpoint_status: "approved", checkpoint_note: reviewNote }, "已批准通过")
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-[#2EC4B6] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#23a89b]"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
               批准通过
@@ -384,12 +451,9 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
             <button
               disabled={saving}
               onClick={() =>
-                updatePatch(
-                  { checkpoint_status: "changes_requested", checkpoint_note: reviewNote },
-                  "已退回修改"
-                )
+                updatePatch({ checkpoint_status: "changes_requested", checkpoint_note: reviewNote }, "已退回修改")
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-[#FF6B35] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#e55a27]"
+              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
             >
               <MessageSquareWarning className="h-3.5 w-3.5" />
               要求修改
@@ -399,143 +463,122 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
               onClick={() =>
                 updatePatch(
                   { checkpoint_status: "published", stage: 9, checkpoint_note: reviewNote },
-                  "已标为发布完成"
+                  "已标记为已发布"
                 )
               }
-              className="inline-flex items-center gap-1 rounded-lg bg-[#1F2430] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#32394A]"
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
             >
               <Send className="h-3.5 w-3.5" />
               标为已发布
             </button>
           </div>
         </div>
-
-        {(error || toast) && (
-          <div
-            className={`rounded-lg px-3 py-1.5 text-xs ${
-              error
-                ? "bg-red-50 text-red-700 border border-red-200"
-                : "bg-[#2EC4B6]/15 text-[#126E65] border border-[#2EC4B6]/40"
-            }`}
-          >
-            {error || toast}
-          </div>
-        )}
       </div>
 
-      {uploadOpen && (
-        <AssetUploadForm
-          scope="episode"
-          seriesId={ep.series_id}
-          episodeId={ep.id}
-          defaultUploadPrefix="public/assets/shots/"
-          onUploaded={async () => {
-            await load();
-            onListRefresh();
-          }}
-          onClose={() => setUploadOpen(false)}
-        />
-      )}
-
-      {/* Clean Purpose-Driven Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E6DCC8] pb-2.5">
-        <button
-          onClick={() => setTab("delivery")}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-            tab === "delivery" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-          }`}
-        >
-          <Film className="h-4 w-4" />
-          成片与封面
-          {buckets.videos.length > 0 && (
-            <span className="rounded-full bg-[#FF6B35] px-1.5 text-[10px] text-white">
-              {buckets.videos.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setTab("shots")}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-            tab === "shots" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-          }`}
-        >
-          <Images className="h-4 w-4" />
-          镜头插画 ({uniqueShotCount})
-          {rejectedShots > 0 && (
-            <span className="rounded-full bg-red-500 px-1.5 text-[10px] text-white">
-              {rejectedShots} 打回
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setTab("qc_audio")}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-            tab === "qc_audio" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-          }`}
-        >
-          <Mic className="h-4 w-4" />
-          质检与配音 ({uniqueSheetCount + uniqueAudioCount + uniqueFrameCount})
-        </button>
-
-        <button
-          onClick={() => setTab("docs")}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-            tab === "docs" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-          }`}
-        >
-          <FileText className="h-4 w-4" />
-          发布包 & 文稿 ({ep.doc_keys.length})
-        </button>
-
-        <button
-          onClick={() => setTab("handoff")}
-          className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-            tab === "handoff" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-          }`}
-        >
-          <Save className="h-4 w-4" />
-          阶段与交接
-        </button>
+      {/* Clean Studio Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)]">
+        {[
+          { id: "delivery", label: "放映室 & 封面", icon: Film, badge: buckets.videos.length || undefined },
+          {
+            id: "shots",
+            label: `镜头审片 (${uniqueShotCount})`,
+            icon: Images,
+            alert: rejectedShots || undefined,
+          },
+          {
+            id: "qc_audio",
+            label: `质检与配音 (${uniqueSheetCount + uniqueAudioCount})`,
+            icon: Mic,
+          },
+          { id: "docs", label: `发布包 & 文稿 (${ep.doc_keys.length})`, icon: FileText },
+          { id: "handoff", label: "阶段与接力", icon: History },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => setTab(item.id as typeof tab)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer ${
+                active
+                  ? "border-[var(--accent)] text-[var(--text-primary)]"
+                  : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {item.label}
+              {item.badge && (
+                <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 text-[10px] text-[var(--accent)] font-mono">
+                  {item.badge}
+                </span>
+              )}
+              {item.alert && (
+                <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] text-white font-mono">
+                  {item.alert} 打回
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* TAB 1: Delivery Spotlight (Final Video + Cover + Quick Actions) */}
+      {/* TAB 1: Cinema Screening Room + Cover Studio */}
       {tab === "delivery" && (
         <div className="space-y-5">
-          <div className="grid gap-5 lg:grid-cols-[1.45fr_1fr]">
-            {/* Left: Main Video Player */}
-            <div className="card-editorial rounded-2xl overflow-hidden flex flex-col">
-              <div className="px-4 py-3 border-b border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2 bg-[#FFFDF7]">
+          <div className="grid gap-5 xl:grid-cols-[1.55fr_1fr]">
+            {/* Left: Cinema Player Card */}
+            <div className="studio-surface rounded-2xl overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-[#FF6B35]" />
-                  <span className="text-sm font-bold">成片 / 样片播放</span>
+                  <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                  <span className="text-xs font-bold tracking-tight">放映室</span>
+                  <div className="flex flex-wrap gap-1 ml-1">
+                    {buckets.videos.map((v) => {
+                      const meta = VIDEO_LABELS[v.logical_path];
+                      const selected = activeVideo?.id === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          onClick={() => setSelectedVideoPath(v.logical_path)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                            selected
+                              ? "bg-[var(--text-primary)] text-[var(--bg-surface)]"
+                              : "studio-subtle text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {meta ? meta.label : v.logical_path.split("/").pop()}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="flex flex-wrap gap-1">
-                  {buckets.videos.map((v) => {
-                    const meta = VIDEO_LABELS[v.logical_path];
-                    const selected = activeVideo?.id === v.id;
-                    return (
+
+                {/* Speed control */}
+                {activeVideo && (
+                  <div className="inline-flex items-center gap-1 text-[11px]">
+                    <Gauge className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    {[0.75, 1, 1.25, 1.5, 2].map((r) => (
                       <button
-                        key={v.id}
-                        onClick={() => setSelectedVideoPath(v.logical_path)}
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                          selected
-                            ? "bg-[#1F2430] text-white"
-                            : "bg-[#FFF8EC] text-[#5B6475] border border-[#E6DCC8] hover:border-[#1F2430]"
+                        key={r}
+                        onClick={() => setPlaybackRate(r)}
+                        className={`rounded px-1.5 py-0.5 font-mono transition cursor-pointer ${
+                          playbackRate === r
+                            ? "bg-[var(--accent)] text-white"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        {meta ? meta.label : v.logical_path.split("/").pop()}
+                        {r}x
                       </button>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {activeVideo ? (
                 <>
-                  <div className="bg-black aspect-video flex items-center justify-center">
+                  <div className="bg-[#090B10] aspect-video flex items-center justify-center">
                     <video
+                      ref={videoRef}
                       key={activeVideo.id}
                       src={activeVideo.url}
                       controls
@@ -545,9 +588,31 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                       className="w-full h-full object-contain"
                     />
                   </div>
-                  <div className="px-4 py-3 bg-[#FFFDF7] border-t border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="text-[#5B6475]">
-                      <span className="font-mono font-semibold text-[#1F2430]">{activeVideo.logical_path}</span>
+
+                  {/* Interactive Chapter Jump Bar */}
+                  {chapters.length > 0 && activeVideo.logical_path !== "out/shots/sample.mp4" && (
+                    <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--bg-subtle)]/50">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mr-1">
+                          章节跳转
+                        </span>
+                        {chapters.map((ch) => (
+                          <button
+                            key={ch.ts}
+                            onClick={() => jumpToSecond(ch.seconds)}
+                            className="inline-flex items-center gap-1 rounded-md studio-surface hover:border-[var(--accent)] px-2 py-0.5 text-[11px] transition cursor-pointer"
+                          >
+                            <span className="font-mono text-[10px] text-[var(--accent)]">{ch.ts}</span>
+                            <span>{ch.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="px-4 py-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="text-[var(--text-muted)] font-mono text-[11px]">
+                      <span className="text-[var(--text-primary)] font-semibold">{activeVideo.logical_path}</span>
                       {" · "}
                       {formatBytes(activeVideo.size_bytes)}
                       {" · v"}
@@ -557,15 +622,15 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                       {activeSrt && (
                         <a
                           href={`${activeSrt.url}?download=1`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#E6DCC8] bg-white px-2.5 py-1.5 text-xs font-semibold hover:border-[#1F2430]"
+                          className="inline-flex items-center gap-1.5 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold transition"
                         >
                           <Download className="h-3.5 w-3.5" />
-                          下载字幕 (.srt)
+                          字幕 .srt
                         </a>
                       )}
                       <a
                         href={`${activeVideo.url}?download=1`}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#1F2430] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#32394A]"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--text-primary)] text-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-semibold hover:opacity-90 transition"
                       >
                         <Download className="h-3.5 w-3.5" />
                         下载视频
@@ -574,19 +639,19 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                   </div>
                 </>
               ) : (
-                <div className="aspect-video flex flex-col items-center justify-center p-8 text-center text-sm text-[#5B6475] bg-[#FFF8EC]">
-                  <Film className="h-10 w-10 opacity-30 mb-2" />
-                  <div>暂未上传成片或样片</div>
-                  <div className="text-xs mt-1">渲染完成后运行 explainer_hub.py push --include-video 即可自动出现在这里</div>
+                <div className="aspect-video flex flex-col items-center justify-center p-8 text-center text-xs text-[var(--text-muted)] bg-[var(--bg-subtle)]/40">
+                  <Film className="h-10 w-10 opacity-25 mb-2" />
+                  <div className="font-medium text-[var(--text-secondary)]">暂未上传成片或样片</div>
+                  <div className="mt-1">渲染完成后推送即可直接在此审片</div>
                 </div>
               )}
             </div>
 
-            {/* Right: Cover Preview & Publish Shortcuts */}
-            <div className="card-editorial rounded-2xl overflow-hidden flex flex-col">
-              <div className="px-4 py-3 border-b border-[#E6DCC8] flex flex-wrap items-center justify-between gap-2 bg-[#FFFDF7]">
-                <span className="text-sm font-bold">B 站封面</span>
-                <div className="flex flex-wrap gap-1">
+            {/* Right: Cover Studio Card */}
+            <div className="studio-surface rounded-2xl overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold">封面工作室</span>
+                <div className="flex flex-wrap items-center gap-1">
                   {buckets.covers.map((c) => {
                     const meta = COVER_LABELS[c.logical_path];
                     const selected = activeCover?.id === c.id;
@@ -594,10 +659,10 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                       <button
                         key={c.id}
                         onClick={() => setSelectedCoverPath(c.logical_path)}
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition cursor-pointer ${
                           selected
-                            ? "bg-[#FF6B35] text-white"
-                            : "bg-[#FFF8EC] text-[#5B6475] border border-[#E6DCC8]"
+                            ? "bg-[var(--accent)] text-white"
+                            : "studio-subtle text-[var(--text-secondary)]"
                         }`}
                       >
                         {meta ? meta.label : c.logical_path.split("/").pop()}
@@ -609,126 +674,158 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
 
               {activeCover ? (
                 <>
-                  <div className="checkerboard aspect-video flex items-center justify-center overflow-hidden">
+                  <div className="relative checkerboard aspect-video flex items-center justify-center overflow-hidden">
                     <img
                       src={activeCover.url}
                       alt={activeCover.logical_path}
                       className="w-full h-full object-contain"
                     />
+                    {/* Interactive 4:3 Bilibili feed crop simulator */}
+                    {show43Mask && (
+                      <div className="absolute inset-0 pointer-events-none flex">
+                        <div className="w-[12.5%] bg-black/55 backdrop-blur-[1px]" />
+                        <div className="flex-1 border-x-2 border-dashed border-amber-400 flex items-end justify-center pb-2">
+                          <span className="rounded bg-black/75 px-2 py-0.5 text-[10px] font-mono text-amber-300">
+                            B 站首页 4:3 安全裁切区
+                          </span>
+                        </div>
+                        <div className="w-[12.5%] bg-black/55 backdrop-blur-[1px]" />
+                      </div>
+                    )}
+                    <button
+                      onClick={() => setShow43Mask((v) => !v)}
+                      className={`absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold backdrop-blur-sm transition cursor-pointer ${
+                        show43Mask
+                          ? "bg-amber-400 text-slate-950"
+                          : "bg-slate-950/70 text-white hover:bg-slate-950"
+                      }`}
+                    >
+                      <Frame className="h-3 w-3" />
+                      4:3 裁切模拟
+                    </button>
                   </div>
-                  <div className="p-4 bg-[#FFFDF7] border-t border-[#E6DCC8] space-y-3 flex-1 flex flex-col justify-between">
-                    <div className="text-xs text-[#5B6475] flex items-center justify-between">
-                      <span className="font-mono text-[#1F2430] font-semibold">{activeCover.logical_path}</span>
-                      <span>{formatBytes(activeCover.size_bytes)}</span>
+
+                  <div className="p-4 border-t border-[var(--border)] space-y-3 flex-1 flex flex-col justify-between">
+                    {/* Feed thumbnail simulation */}
+                    <div className="flex items-center gap-3 rounded-xl studio-subtle p-2.5">
+                      <img
+                        src={activeCover.url}
+                        alt="小图预览"
+                        className="w-24 aspect-[4/3] object-cover rounded-lg border border-[var(--border)] shrink-0"
+                      />
+                      <div className="min-w-0 text-[11px] space-y-0.5">
+                        <div className="font-semibold text-[var(--text-primary)] truncate">
+                          {ep.title}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          信息流 4:3 小图可读性预览 · {formatBytes(activeCover.size_bytes)}
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+
+                    <div className="grid grid-cols-2 gap-2">
                       <a
                         href={`${activeCover.url}?download=1`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#FF6B35] px-3 py-2 text-xs font-semibold text-white hover:bg-[#e55a27]"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-3 py-2 text-xs font-semibold text-white transition"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        下载当前封面
+                        下载封面
                       </a>
                       <button
                         onClick={() => {
                           setSelectedDoc("publish/bilibili.md");
                           setDocDraft(ep.docs?.["publish/bilibili.md"] || "");
+                          setDocMode("preview");
                           setTab("docs");
                         }}
-                        className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#1F2430] bg-white px-3 py-2 text-xs font-semibold hover:bg-[#FFF8EC]"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-2 text-xs font-semibold transition cursor-pointer"
                       >
                         <FileText className="h-3.5 w-3.5" />
-                        看 B 站发布包
+                        B 站发布包
                       </button>
                     </div>
                   </div>
                 </>
               ) : (
-                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs text-[#5B6475]">
+                <div className="flex-1 flex items-center justify-center p-10 text-xs text-[var(--text-muted)]">
                   暂未上传封面图
                 </div>
               )}
             </div>
           </div>
 
-          {/* Quick summary cards */}
+          {/* Quick Nav Metric Cards */}
           <div className="grid gap-3 sm:grid-cols-3">
             <button
               onClick={() => setTab("shots")}
-              className="card-soft rounded-xl p-4 text-left hover:border-[#1F2430] transition flex items-center justify-between"
+              className="studio-surface rounded-2xl p-4 text-left hover:border-[var(--border-strong)] transition flex items-center justify-between cursor-pointer"
             >
               <div>
-                <div className="text-xs text-[#5B6475]">镜头插画（按镜号 S01–S23 排好）</div>
-                <div className="text-xl font-black mt-0.5">{uniqueShotCount} 张</div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">镜头插画（支持分镜对照与键盘审片）</div>
+                <div className="text-lg font-bold mt-1 tabular-nums">{uniqueShotCount} 张</div>
               </div>
-              <Images className="h-7 w-7 text-[#FF6B35] opacity-80" />
+              <div className="h-10 w-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
+                <Images className="h-5 w-5" />
+              </div>
             </button>
             <button
               onClick={() => setTab("qc_audio")}
-              className="card-soft rounded-xl p-4 text-left hover:border-[#1F2430] transition flex items-center justify-between"
+              className="studio-surface rounded-2xl p-4 text-left hover:border-[var(--border-strong)] transition flex items-center justify-between cursor-pointer"
             >
               <div>
-                <div className="text-xs text-[#5B6475]">全片质检接触表 & 配音条</div>
-                <div className="text-xl font-black mt-0.5">
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">全片接触表 & 逐镜配音</div>
+                <div className="text-lg font-bold mt-1 tabular-nums">
                   {uniqueSheetCount} 接触表 · {uniqueAudioCount} 配音
                 </div>
               </div>
-              <Mic className="h-7 w-7 text-[#2EC4B6] opacity-80" />
+              <div className="h-10 w-10 rounded-xl bg-emerald-500/12 text-emerald-500 flex items-center justify-center">
+                <Mic className="h-5 w-5" />
+              </div>
             </button>
             <button
               onClick={() => setTab("docs")}
-              className="card-soft rounded-xl p-4 text-left hover:border-[#1F2430] transition flex items-center justify-between"
+              className="studio-surface rounded-2xl p-4 text-left hover:border-[var(--border-strong)] transition flex items-center justify-between cursor-pointer"
             >
               <div>
-                <div className="text-xs text-[#5B6475]">口播稿 / 分镜 / B 站发布包</div>
-                <div className="text-xl font-black mt-0.5">{ep.doc_keys.length} 份文稿</div>
+                <div className="text-[11px] font-medium text-[var(--text-muted)]">B 站发布包 / 口播稿 / 分镜</div>
+                <div className="text-lg font-bold mt-1 tabular-nums">{ep.doc_keys.length} 份文稿</div>
               </div>
-              <FileText className="h-7 w-7 text-[#FFBF3C]" />
+              <div className="h-10 w-10 rounded-xl bg-indigo-500/12 text-indigo-500 flex items-center justify-center">
+                <FileText className="h-5 w-5" />
+              </div>
             </button>
           </div>
         </div>
       )}
 
-      {/* TAB 2: Shot Illustrations Only (Sorted S01 -> S23, with narration caption) */}
+      {/* TAB 2: Shot Storyboard Review */}
       {tab === "shots" && (
-        <div className="space-y-3">
-          <div className="rounded-xl bg-[#FFFDF7] border border-[#E6DCC8] px-4 py-2.5 text-xs text-[#5B6475] flex flex-wrap items-center justify-between gap-2">
-            <span>
-              仅展示本集 <strong>{uniqueShotCount}</strong> 张核心镜头插画（按镜号顺序排列，配音与质检图已归类到「质检与配音」）。对任意一张点「打回」写备注，下个 Agent 只会重做那一镜。
-            </span>
-          </div>
-          <AssetGrid
-            assets={buckets.shotImages}
-            scope="episode"
-            seriesId={ep.series_id}
-            episodeId={ep.id}
-            defaultUploadPrefix="public/assets/shots/"
-            shotSubtitleMap={shotSubtitleMap}
-            emptyText="本集还没有上传镜头插画。"
-            onChanged={async () => {
-              await load();
-              onListRefresh();
-            }}
-          />
-        </div>
+        <AssetGrid
+          assets={buckets.shotImages}
+          enableToolbar={true}
+          shotMetaMap={shotMetaMap}
+          emptyText="没有符合筛选条件的镜头插画。"
+          onToast={onToast}
+          onChanged={async () => {
+            await load();
+            onListRefresh();
+          }}
+        />
       )}
 
-      {/* TAB 3: QC Contact Sheets + Compact Audio List + Collapsible Shot Midframes */}
+      {/* TAB 3: QC & Audio */}
       {tab === "qc_audio" && (
         <div className="space-y-4">
           <CollapsibleSection
-            title="全片 QC 接触表与样片预览"
+            title="全片 QC 接触表与样片关键帧"
             count={uniqueSheetCount}
             badge="每 2 秒一帧"
             defaultOpen={true}
           >
             <AssetGrid
               assets={buckets.qcSheets}
-              scope="episode"
-              seriesId={ep.series_id}
-              episodeId={ep.id}
-              defaultUploadPrefix="qc/"
               emptyText="暂无 QC 接触表。"
+              onToast={onToast}
               onChanged={async () => {
                 await load();
                 onListRefresh();
@@ -737,27 +834,20 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
           </CollapsibleSection>
 
           <CollapsibleSection
-            title="逐镜配音条（点击试听）"
+            title="逐镜配音条"
             count={uniqueAudioCount}
-            badge="紧凑列表"
+            badge="紧凑试听"
             defaultOpen={false}
           >
-            <AudioList assets={buckets.audios} shotSubtitleMap={shotSubtitleMap} />
+            <AudioList assets={buckets.audios} shotMetaMap={shotMetaMap} />
           </CollapsibleSection>
 
-          <CollapsibleSection
-            title="单镜中点帧截图（QC 自动截取）"
-            count={uniqueFrameCount}
-            defaultOpen={false}
-          >
+          <CollapsibleSection title="单镜中点帧截图" count={uniqueFrameCount} defaultOpen={false}>
             <AssetGrid
               assets={buckets.qcFrames}
-              scope="episode"
-              seriesId={ep.series_id}
-              episodeId={ep.id}
-              defaultUploadPrefix="qc/frames/"
               compact={true}
               emptyText="暂无单镜中点帧。"
+              onToast={onToast}
               onChanged={async () => {
                 await load();
                 onListRefresh();
@@ -769,11 +859,8 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
             <CollapsibleSection title="其他附件" count={buckets.others.length} defaultOpen={false}>
               <AssetGrid
                 assets={buckets.others}
-                scope="episode"
-                seriesId={ep.series_id}
-                episodeId={ep.id}
-                defaultUploadPrefix="out/"
                 compact={true}
+                onToast={onToast}
                 onChanged={async () => {
                   await load();
                   onListRefresh();
@@ -784,30 +871,32 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
         </div>
       )}
 
-      {/* TAB 4: Docs & Bilibili Publish Kit */}
+      {/* TAB 4: Publish Kit & Docs Studio */}
       {tab === "docs" && (
-        <div className="grid gap-4 lg:grid-cols-[230px_1fr]">
-          <div className="card-soft rounded-xl p-3 space-y-3 h-fit">
+        <div className="grid gap-4 lg:grid-cols-[240px_1fr]">
+          <div className="studio-surface rounded-2xl p-3 space-y-3 h-fit">
             {DOC_GROUPS.map((grp) => (
               <div key={grp.title} className="space-y-1">
-                <div className="text-[11px] font-bold text-[#5B6475] px-1.5">{grp.title}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] px-2">
+                  {grp.title}
+                </div>
                 {grp.keys.map((k) => {
                   const exists = Boolean(ep.docs?.[k]);
                   return (
                     <button
                       key={k}
                       onClick={() => switchDoc(k)}
-                      className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-mono transition ${
+                      className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-mono transition cursor-pointer ${
                         selectedDoc === k
-                          ? "bg-[#1F2430] text-white"
-                          : "hover:bg-[#FFF8EC] text-[#1F2430]"
+                          ? "bg-[var(--text-primary)] text-[var(--bg-surface)] font-semibold"
+                          : "hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
                       }`}
                     >
                       <span className="truncate">{k}</span>
                       {exists && (
                         <span
                           className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            selectedDoc === k ? "bg-[#FFBF3C]" : "bg-[#2EC4B6]"
+                            selectedDoc === k ? "bg-amber-400" : "bg-emerald-500"
                           }`}
                         />
                       )}
@@ -818,20 +907,22 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
             ))}
 
             {extraDocKeys.length > 0 && (
-              <div className="space-y-1 pt-2 border-t border-[#F0E8D8]">
-                <div className="text-[11px] font-bold text-[#5B6475] px-1.5">生成物 / 其他</div>
+              <div className="space-y-1 pt-2 border-t border-[var(--border)]">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] px-2">
+                  生成物 / 自定义
+                </div>
                 {extraDocKeys.map((k) => (
                   <button
                     key={k}
                     onClick={() => switchDoc(k)}
-                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-mono transition ${
+                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-mono transition cursor-pointer ${
                       selectedDoc === k
-                        ? "bg-[#1F2430] text-white"
-                        : "hover:bg-[#FFF8EC] text-[#1F2430]"
+                        ? "bg-[var(--text-primary)] text-[var(--bg-surface)] font-semibold"
+                        : "hover:bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
                     }`}
                   >
                     <span className="truncate">{k}</span>
-                    <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-[#2EC4B6]" />
+                    <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-emerald-500" />
                   </button>
                 ))}
               </div>
@@ -844,18 +935,18 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                 switchDoc(newDocName.trim());
                 setNewDocName("");
               }}
-              className="pt-2 border-t border-[#F0E8D8] flex gap-1"
+              className="pt-2 border-t border-[var(--border)] flex gap-1"
             >
               <input
                 type="text"
                 value={newDocName}
                 onChange={(e) => setNewDocName(e.target.value)}
                 placeholder="新增文件名..."
-                className="flex-1 min-w-0 rounded border border-[#E6DCC8] bg-white px-2 py-1 text-[11px] font-mono"
+                className="studio-input flex-1 min-w-0 rounded-lg px-2 py-1 text-[11px] font-mono"
               />
               <button
                 type="submit"
-                className="rounded bg-[#FFF8EC] border border-[#E6DCC8] px-1.5 text-[#1F2430]"
+                className="rounded-lg studio-subtle px-2 hover:border-[var(--border-strong)] cursor-pointer"
                 title="新建文稿"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -863,49 +954,87 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
             </form>
           </div>
 
-          <div className="card-soft rounded-xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="studio-surface rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
               <div className="font-mono text-xs font-bold">{selectedDoc}</div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedDoc.endsWith(".md") && (
+                  <div className="inline-flex rounded-lg studio-subtle p-0.5 text-[11px]">
+                    <button
+                      onClick={() => setDocMode("preview")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
+                        docMode === "preview"
+                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                          : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      <Eye className="h-3 w-3" />
+                      阅读模式
+                    </button>
+                    <button
+                      onClick={() => setDocMode("edit")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition cursor-pointer ${
+                        docMode === "edit"
+                          ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs"
+                          : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      <Code2 className="h-3 w-3" />
+                      源码编辑
+                    </button>
+                  </div>
+                )}
+
                 <button
                   onClick={() => {
                     navigator.clipboard.writeText(docDraft);
-                    notify("已复制全文到剪贴板");
+                    onToast("success", `已复制 ${selectedDoc} 全文`);
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#1F2430] bg-white px-3 py-1.5 text-xs font-semibold hover:bg-[#FFF8EC]"
+                  className="inline-flex items-center gap-1 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold cursor-pointer"
                 >
                   <ClipboardCopy className="h-3.5 w-3.5" />
-                  一键复制全文
+                  复制全文
                 </button>
-                <button
-                  disabled={saving}
-                  onClick={() =>
-                    updatePatch({ docs: { [selectedDoc]: docDraft } }, `已保存 ${selectedDoc}`)
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1F2430] px-3 py-1.5 text-xs font-semibold text-white"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  保存修改
-                </button>
+                {docMode === "edit" && (
+                  <button
+                    disabled={saving}
+                    onClick={() =>
+                      updatePatch({ docs: { [selectedDoc]: docDraft } }, `已保存 ${selectedDoc}`)
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    保存
+                  </button>
+                )}
               </div>
             </div>
-            <textarea
-              rows={24}
-              value={docDraft}
-              onChange={(e) => setDocDraft(e.target.value)}
-              placeholder={`在此编辑 ${selectedDoc}...`}
-              className="w-full rounded-xl border border-[#E6DCC8] bg-white p-3.5 font-mono text-xs leading-relaxed"
-            />
+
+            {selectedDoc.endsWith(".md") && docMode === "preview" ? (
+              <MarkdownViewer
+                content={docDraft}
+                sectionCopyable={selectedDoc === "publish/bilibili.md"}
+                onCopy={(label) => onToast("success", `已复制「${label}」`)}
+              />
+            ) : (
+              <textarea
+                rows={24}
+                value={docDraft}
+                onChange={(e) => setDocDraft(e.target.value)}
+                placeholder={`在此编辑 ${selectedDoc}...`}
+                className="studio-input w-full rounded-xl p-3.5 font-mono text-xs leading-relaxed"
+              />
+            )}
           </div>
         </div>
       )}
 
-      {/* TAB 5: Stage Progress, Handoff & Activity */}
+      {/* TAB 5: Pipeline Stage, Handoff & Activity */}
       {tab === "handoff" && (
         <div className="space-y-4">
-          <div className="card-soft rounded-xl p-4 space-y-2.5">
-            <div className="text-xs font-bold text-[#5B6475]">流水线阶段切换（点击即可调整当前进度）</div>
-            <div className="flex flex-wrap gap-1.5">
+          <div className="studio-surface rounded-2xl p-4 space-y-3">
+            <div className="text-xs font-bold">流水线阶段（点击切换当前进度）</div>
+            <div className="grid gap-1.5 grid-cols-2 sm:grid-cols-5">
               {stages.map((s) => {
                 const active = ep.stage === s.stage;
                 const done = ep.stage > s.stage;
@@ -916,16 +1045,19 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                     onClick={() =>
                       updatePatch({ stage: s.stage, checkpoint_no: s.checkpoint }, `已切换至阶段 ${s.stage}`)
                     }
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium border transition ${
+                    className={`rounded-xl px-3 py-2 text-left text-[11px] border transition cursor-pointer ${
                       active
-                        ? "bg-[#1F2430] text-white border-[#1F2430]"
+                        ? "bg-[var(--text-primary)] text-[var(--bg-surface)] border-transparent font-semibold"
                         : done
-                        ? "bg-[#2EC4B6]/15 text-[#126E65] border-[#2EC4B6]/40 hover:border-[#1F2430]"
-                        : "bg-white text-[#5B6475] border-[#E6DCC8] hover:border-[#1F2430]"
+                        ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25"
+                        : "studio-subtle text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    {s.stage}. {s.name}
-                    {s.checkpoint ? ` ⏸${s.checkpoint}` : ""}
+                    <div className="font-mono text-[10px] opacity-70">
+                      STAGE {s.stage}
+                      {s.checkpoint ? ` · ⏸${s.checkpoint}` : ""}
+                    </div>
+                    <div className="truncate mt-0.5">{s.name}</div>
                   </button>
                 );
               })}
@@ -933,13 +1065,13 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
           </div>
 
           <div className="grid gap-4 lg:grid-cols-2">
-            <div className="card-soft rounded-xl p-4 space-y-3">
+            <div className="studio-surface rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold">交接说明（HANDOFF.md）</h3>
+                <h3 className="text-xs font-bold">交接说明（HANDOFF.md）</h3>
                 <button
                   disabled={saving}
                   onClick={() => updatePatch({ handoff_md: handoffDraft }, "交接说明已保存")}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1F2430] px-3 py-1 text-xs font-semibold text-white"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white cursor-pointer"
                 >
                   <Save className="h-3.5 w-3.5" />
                   保存
@@ -949,27 +1081,29 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
                 rows={16}
                 value={handoffDraft}
                 onChange={(e) => setHandoffDraft(e.target.value)}
-                placeholder="记录当前做到哪一步、下次接力从哪开始..."
-                className="w-full rounded-xl border border-[#E6DCC8] bg-white p-3 font-mono text-xs leading-relaxed"
+                placeholder="记录当前进展与下任 Agent 接力要点..."
+                className="studio-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
               />
             </div>
 
-            <div className="card-soft rounded-xl p-4 space-y-3">
-              <h3 className="text-sm font-bold">接力与审片流水</h3>
+            <div className="studio-surface rounded-2xl p-4 space-y-3">
+              <h3 className="text-xs font-bold">接力与审片流水</h3>
               <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
                 {activity.length === 0 ? (
-                  <div className="text-xs text-[#5B6475]">暂无记录。</div>
+                  <div className="text-xs text-[var(--text-muted)] py-8 text-center">暂无记录。</div>
                 ) : (
                   activity.map((log) => (
                     <div
                       key={log.id}
-                      className="rounded-lg border border-[#F0E8D8] bg-white px-3 py-2 text-xs space-y-0.5"
+                      className="rounded-xl studio-subtle px-3 py-2.5 text-xs space-y-0.5"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[#1F2430]">{log.actor}</span>
-                        <span className="text-[10px] text-[#8B93A3]">{formatTime(log.created_at)}</span>
+                        <span className="font-semibold">{log.actor}</span>
+                        <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                          {formatTime(log.created_at)}
+                        </span>
                       </div>
-                      <div className="text-[#5B6475]">{log.summary}</div>
+                      <div className="text-[var(--text-secondary)]">{log.summary}</div>
                     </div>
                   ))
                 )}
@@ -978,6 +1112,20 @@ export function EpisodeView({ episodeId, stages, onBack, onListRefresh }: Props)
           </div>
         </div>
       )}
+
+      <DropUploadModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        scope="episode"
+        seriesId={ep.series_id}
+        episodeId={ep.id}
+        defaultPrefix="public/assets/shots/"
+        onUploaded={async () => {
+          await load();
+          onListRefresh();
+          onToast("success", "素材上传完成");
+        }}
+      />
     </div>
   );
 }

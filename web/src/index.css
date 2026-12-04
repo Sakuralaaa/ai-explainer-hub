@@ -1,33 +1,117 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #fff8ec;
-  --paper: #fffdf7;
-  --ink: #1f2430;
-  --ink-soft: #5b6475;
-  --accent: #ff6b35;
-  --accent-2: #2ec4b6;
-  --accent-3: #ffbf3c;
+  --bg-app: #f6f7f9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f3f6;
+  --bg-elevated: #ffffff;
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #94a3b8;
+  --accent: #f95f36;
+  --accent-hover: #e54d25;
+  --accent-soft: rgba(249, 95, 54, 0.1);
+  --checker-a: #f3f4f6;
+  --checker-b: #e5e7eb;
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
+  --shadow-md: 0 4px 16px -2px rgba(15, 23, 42, 0.07), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 20px 50px -12px rgba(15, 23, 42, 0.22);
+}
+
+html.dark {
+  --bg-app: #0a0c10;
+  --bg-surface: #12151d;
+  --bg-subtle: #1a1e2a;
+  --bg-elevated: #171b26;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+  --accent: #ff6b42;
+  --accent-hover: #ff7e5a;
+  --accent-soft: rgba(255, 107, 66, 0.14);
+  --checker-a: #181c26;
+  --checker-b: #1f2432;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.72);
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    "Noto Sans SC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    sans-serif;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.studio-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.studio-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+}
+
+.studio-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.studio-input {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.studio-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.studio-input::placeholder {
+  color: var(--text-muted);
 }
 
 .checkerboard {
-  background-color: #f3efe6;
+  background-color: var(--checker-a);
   background-image:
-    linear-gradient(45deg, #e5dfd2 25%, transparent 25%),
-    linear-gradient(-45deg, #e5dfd2 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #e5dfd2 75%),
-    linear-gradient(-45deg, transparent 75%, #e5dfd2 75%);
+    linear-gradient(45deg, var(--checker-b) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--checker-b) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--checker-b) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--checker-b) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
-.card-editorial {
-  background: var(--paper);
-  border: 1.5px solid #1f2430;
-  box-shadow: 3px 3px 0 #1f2430;
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
 }
-
-.card-soft {
-  background: var(--paper);
-  border: 1px solid #e6dcc8;
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
 }

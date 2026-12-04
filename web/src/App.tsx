@@ -1,22 +1,34 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   BookOpen,
+  CheckCircle2,
+  Clock,
+  Database,
+  Eye,
+  EyeOff,
   Film,
   FolderKanban,
   KeyRound,
   Layers,
   Lock,
   LogOut,
+  Moon,
+  Play,
   Plus,
   Save,
   Sparkles,
+  Sun,
+  Upload,
   X,
 } from "lucide-react";
-import { api, formatTime } from "./api";
-import { AssetGrid, AssetUploadForm, CollapsibleSection } from "./components/AssetGrid";
+import { api, formatBytes, formatTime } from "./api";
+import { AssetGrid, CollapsibleSection } from "./components/AssetGrid";
+import { BrandMark } from "./components/BrandMark";
+import { DropUploadModal } from "./components/DropUploadModal";
 import { EpisodeView } from "./components/EpisodeView";
 import { SettingsModal } from "./components/SettingsModal";
-import type { Asset, CheckpointStatus, Episode, Series, StageMeta } from "./types";
+import { ToastStack } from "./components/Toast";
+import type { Asset, CheckpointStatus, Episode, HubStats, Series, StageMeta, ToastItem } from "./types";
 
 const DEFAULT_SERIES_JSON = {
   name: "AI 大白话",
@@ -36,21 +48,45 @@ const DEFAULT_SERIES_JSON = {
 };
 
 const STATUS_BADGE: Record<CheckpointStatus, { label: string; cls: string }> = {
-  working: { label: "制作中", cls: "bg-slate-100 text-slate-700" },
-  waiting_review: { label: "待你确认", cls: "bg-[#FFBF3C]/40 text-[#7A5200]" },
-  approved: { label: "已批准", cls: "bg-[#2EC4B6]/20 text-[#126E65]" },
-  changes_requested: { label: "需修改", cls: "bg-red-100 text-red-700" },
-  published: { label: "已发布", cls: "bg-emerald-100 text-emerald-800" },
+  working: { label: "制作中", cls: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
+  waiting_review: { label: "待你确认", cls: "bg-amber-500/20 text-amber-700 dark:text-amber-300" },
+  approved: { label: "已批准", cls: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300" },
+  changes_requested: { label: "需修改", cls: "bg-rose-500/20 text-rose-700 dark:text-rose-300" },
+  published: { label: "已发布", cls: "bg-indigo-500/20 text-indigo-700 dark:text-indigo-300" },
 };
 
 export function App() {
+  // Theme (Light Studio / Dark Screening Room)
+  const [dark, setDark] = useState<boolean>(() => {
+    const saved = localStorage.getItem("hub_theme");
+    if (saved) return saved === "dark";
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    localStorage.setItem("hub_theme", dark ? "dark" : "light");
+  }, [dark]);
+
+  // Toast notifications
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const pushToast = useCallback((kind: ToastItem["kind"], message: string) => {
+    const id = Math.random().toString(36).slice(2);
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 2800);
+  }, []);
+
+  // Auth
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [stages, setStages] = useState<StageMeta[]>([]);
   const [password, setPassword] = useState("");
+  const [showPwd, setShowPwd] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
 
+  // Studio Data
+  const [stats, setStats] = useState<HubStats | null>(null);
   const [seriesList, setSeriesList] = useState<Series[]>([]);
   const [selectedSeriesId, setSelectedSeriesId] = useState<string | null>(null);
   const [activeSeries, setActiveSeries] = useState<Series | null>(null);
@@ -61,10 +97,10 @@ export function App() {
   // Series config editor
   const [cfgJsonText, setCfgJsonText] = useState("{}");
   const [userStyleText, setUserStyleText] = useState("");
-  const [cfgMsg, setCfgMsg] = useState("");
 
   // Modals
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [seriesUploadOpen, setSeriesUploadOpen] = useState(false);
   const [newSeriesOpen, setNewSeriesOpen] = useState(false);
   const [nsId, setNsId] = useState("");
   const [nsName, setNsName] = useState("");
@@ -75,7 +111,6 @@ export function App() {
   const [neTitle, setNeTitle] = useState("");
   const [neTopic, setNeTopic] = useState("");
   const [neNo, setNeNo] = useState("");
-  const [seriesUploadOpen, setSeriesUploadOpen] = useState(false);
 
   async function checkAuth() {
     try {
@@ -88,8 +123,9 @@ export function App() {
   }
 
   async function loadAll(preferSeriesId?: string | null) {
-    const res = await api.listSeries();
+    const [res, st] = await Promise.all([api.listSeries(), api.stats()]);
     setSeriesList(res.series);
+    setStats(st);
     const targetId =
       preferSeriesId && res.series.some((s) => s.id === preferSeriesId)
         ? preferSeriesId
@@ -118,9 +154,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (authenticated) {
-      loadAll();
-    }
+    if (authenticated) loadAll();
   }, [authenticated]);
 
   async function handleLogin(e: React.FormEvent) {
@@ -149,43 +183,52 @@ export function App() {
   async function handleCreateSeries(e: React.FormEvent) {
     e.preventDefault();
     if (!nsId.trim() || !nsName.trim()) return;
-    const created = await api.upsertSeries({
-      id: nsId.trim().toLowerCase(),
-      name: nsName.trim(),
-      short_name: nsName.trim(),
-      description: nsDesc.trim(),
-      config: { ...DEFAULT_SERIES_JSON, name: nsName.trim(), shortName: nsName.trim() },
-    });
-    setNewSeriesOpen(false);
-    setNsId("");
-    setNsName("");
-    setNsDesc("");
-    setSelectedEpisodeId(null);
-    await loadAll(created.id);
+    try {
+      const created = await api.upsertSeries({
+        id: nsId.trim().toLowerCase(),
+        name: nsName.trim(),
+        short_name: nsName.trim(),
+        description: nsDesc.trim(),
+        config: { ...DEFAULT_SERIES_JSON, name: nsName.trim(), shortName: nsName.trim() },
+      });
+      setNewSeriesOpen(false);
+      setNsId("");
+      setNsName("");
+      setNsDesc("");
+      setSelectedEpisodeId(null);
+      await loadAll(created.id);
+      pushToast("success", `已创建系列「${created.name}」`);
+    } catch (err) {
+      pushToast("error", (err as Error).message);
+    }
   }
 
   async function handleCreateEpisode(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedSeriesId || !neSlug.trim() || !neTitle.trim()) return;
-    const created = await api.createEpisode({
-      series_id: selectedSeriesId,
-      slug: neSlug.trim().toLowerCase(),
-      title: neTitle.trim(),
-      topic: neTopic.trim(),
-      episode_no: neNo ? Number(neNo) : undefined,
-    });
-    setNewEpOpen(false);
-    setNeSlug("");
-    setNeTitle("");
-    setNeTopic("");
-    setNeNo("");
-    await loadAll(selectedSeriesId);
-    setSelectedEpisodeId(created.id);
+    try {
+      const created = await api.createEpisode({
+        series_id: selectedSeriesId,
+        slug: neSlug.trim().toLowerCase(),
+        title: neTitle.trim(),
+        topic: neTopic.trim(),
+        episode_no: neNo ? Number(neNo) : undefined,
+      });
+      setNewEpOpen(false);
+      setNeSlug("");
+      setNeTitle("");
+      setNeTopic("");
+      setNeNo("");
+      await loadAll(selectedSeriesId);
+      setSelectedEpisodeId(created.id);
+      pushToast("success", `已新建分集「${created.title}」`);
+    } catch (err) {
+      pushToast("error", (err as Error).message);
+    }
   }
 
   async function handleSaveSeriesConfig() {
     if (!activeSeries) return;
-    setCfgMsg("");
     try {
       const parsed = JSON.parse(cfgJsonText);
       await api.patchSeries(activeSeries.id, {
@@ -193,53 +236,79 @@ export function App() {
         user_style_md: userStyleText,
       });
       await loadSeriesDetail(activeSeries.id);
-      setCfgMsg("已保存 series.json 与 USER_STYLE.md");
-      setTimeout(() => setCfgMsg(""), 2400);
+      pushToast("success", "已保存 series.json 与 USER_STYLE.md");
     } catch (err) {
-      setCfgMsg(`保存失败：${(err as Error).message}`);
+      pushToast("error", `保存失败：${(err as Error).message}`);
     }
   }
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-[#5B6475]">
-        正在连接 AI Explainer Hub...
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm text-[var(--text-muted)]">
+          <BrandMark size={28} />
+          <span>正在连接 Explainer Studio...</span>
+        </div>
       </div>
     );
   }
 
   if (!authenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4">
+      <div className="min-h-screen flex flex-col items-center justify-center p-4 relative overflow-hidden">
+        {/* Subtle ambient gradient */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 h-96 w-[640px] rounded-full opacity-20 blur-3xl"
+          style={{ background: "radial-gradient(circle, #FF6B35 0%, #5B5CE6 65%, transparent 100%)" }}
+        />
+
+        <button
+          onClick={() => setDark((d) => !d)}
+          className="fixed top-5 right-5 rounded-xl studio-surface p-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+          title="切换深/浅色模式"
+        >
+          {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
+
         <form
           onSubmit={handleLogin}
-          className="card-editorial rounded-2xl max-w-sm w-full p-6 space-y-5"
+          className="relative studio-elevated rounded-2xl max-w-sm w-full p-7 space-y-6"
         >
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-xl bg-[#FF6B35] border-2 border-[#1F2430] flex items-center justify-center text-white font-black text-lg">
-              白
-            </div>
+          <div className="flex flex-col items-center text-center gap-3">
+            <BrandMark size={48} />
             <div>
-              <h1 className="font-bold text-lg leading-tight">AI Explainer Hub</h1>
-              <p className="text-xs text-[#5B6475]">系列资产库 & 多 Agent 接力工作台</p>
+              <h1 className="font-bold text-lg tracking-tight">Explainer Studio</h1>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                AI 科普视频永久资产库 · 多 Agent 接力审片中台
+              </p>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-[#5B6475]">访问密码</label>
-            <input
-              type="password"
-              required
-              autoFocus
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="输入部署时设置的 HUB_PASSWORD"
-              className="w-full rounded-xl border border-[#1F2430] bg-white px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-[#FF6B35]"
-            />
+            <label className="block text-xs font-medium text-[var(--text-secondary)]">访问密码</label>
+            <div className="relative">
+              <input
+                type={showPwd ? "text" : "password"}
+                required
+                autoFocus
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入 HUB_PASSWORD"
+                className="studio-input w-full rounded-xl pl-3.5 pr-10 py-2.5 text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPwd((v) => !v)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {showPwd ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
           </div>
 
           {loginError && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3 py-2 text-xs text-rose-500">
               {loginError}
             </div>
           )}
@@ -247,7 +316,7 @@ export function App() {
           <button
             type="submit"
             disabled={loggingIn}
-            className="w-full rounded-xl bg-[#1F2430] py-2.5 text-sm font-semibold text-white hover:bg-[#32394A] disabled:opacity-50 cursor-pointer"
+            className="w-full rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] py-2.5 text-sm font-semibold text-white transition disabled:opacity-50 cursor-pointer shadow-sm"
           >
             {loggingIn ? "验证中..." : "进入工作台"}
           </button>
@@ -258,33 +327,54 @@ export function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Top navbar */}
-      <header className="sticky top-0 z-30 bg-[#FFFDF7]/95 backdrop-blur border-b border-[#E6DCC8]">
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-[#FF6B35] border-[1.5px] border-[#1F2430] flex items-center justify-center text-white font-black text-sm">
-              白
-            </div>
+      {/* Glassmorphic Studio Navbar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg-surface)]/85 backdrop-blur-md">
+        <div className="max-w-[1400px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setSelectedEpisodeId(null)}
-              className="font-bold text-sm sm:text-base tracking-tight hover:text-[#FF6B35]"
+              className="flex items-center gap-2.5 cursor-pointer group"
             >
-              AI Explainer Hub
+              <BrandMark size={30} />
+              <div className="text-left">
+                <div className="font-bold text-sm tracking-tight leading-none group-hover:text-[var(--accent)] transition">
+                  Explainer Studio
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)] leading-none mt-1 hidden sm:block">
+                  Asset Vault & Multi-Agent Hub
+                </div>
+              </div>
             </button>
+            {activeSeries && (
+              <div className="hidden md:flex items-center gap-2 ml-2 pl-3 border-l border-[var(--border)] text-xs text-[var(--text-muted)]">
+                <button
+                  onClick={() => setSelectedEpisodeId(null)}
+                  className="hover:text-[var(--text-primary)] font-medium cursor-pointer"
+                >
+                  {activeSeries.name}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F2430] bg-white px-3 py-1.5 text-xs font-semibold hover:bg-[#FFF8EC]"
+              onClick={() => setDark((d) => !d)}
+              className="rounded-lg studio-subtle p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
+              title={dark ? "切换到浅色工作台" : "切换到深色放映室模式"}
             >
-              <KeyRound className="h-3.5 w-3.5 text-[#FF6B35]" />
-              <span className="hidden sm:inline">Agent 接入 / Token</span>
-              <span className="sm:hidden">接入</span>
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg studio-surface hover:border-[var(--border-strong)] px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span className="hidden sm:inline">Agent 接入</span>
             </button>
             <button
               onClick={handleLogout}
-              className="rounded-lg border border-[#E6DCC8] bg-white p-1.5 text-[#5B6475] hover:text-red-600"
+              className="rounded-lg studio-subtle p-2 text-[var(--text-muted)] hover:text-rose-500 transition cursor-pointer"
               title="退出登录"
             >
               <LogOut className="h-4 w-4" />
@@ -293,62 +383,95 @@ export function App() {
         </div>
       </header>
 
-      <div className="max-w-7xl w-full mx-auto px-4 py-5 flex-1 grid gap-5 lg:grid-cols-[240px_1fr]">
-        {/* Sidebar: Series Switcher */}
-        <aside className="space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#5B6475]">
-              视频系列 ({seriesList.length})
-            </span>
-            <button
-              onClick={() => setNewSeriesOpen(true)}
-              className="inline-flex items-center gap-0.5 rounded-md bg-[#1F2430] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#32394A]"
-            >
-              <Plus className="h-3 w-3" />
-              新建
-            </button>
+      <div className="max-w-[1400px] w-full mx-auto px-4 sm:px-6 py-5 flex-1 grid gap-6 lg:grid-cols-[248px_1fr]">
+        {/* Left Studio Rail */}
+        <aside className="space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                视频系列 ({seriesList.length})
+              </span>
+              <button
+                onClick={() => setNewSeriesOpen(true)}
+                className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--text-primary)] text-[var(--bg-surface)] px-2 py-1 text-[11px] font-semibold hover:opacity-90 transition cursor-pointer"
+              >
+                <Plus className="h-3 w-3" />
+                新建
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {seriesList.length === 0 ? (
+                <div className="studio-surface rounded-xl p-4 text-xs text-[var(--text-muted)]">
+                  还没有系列，点击右上角「新建」或由 Agent 同步创建。
+                </div>
+              ) : (
+                seriesList.map((s) => {
+                  const active = s.id === selectedSeriesId;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => {
+                        setSelectedSeriesId(s.id);
+                        setSelectedEpisodeId(null);
+                        loadSeriesDetail(s.id);
+                      }}
+                      className={`w-full text-left rounded-xl p-3 transition cursor-pointer ${
+                        active
+                          ? "studio-elevated ring-1 ring-[var(--accent)]/50"
+                          : "studio-surface opacity-85 hover:opacity-100"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm truncate">{s.name}</span>
+                        {(s.waiting_review_count || 0) > 0 && (
+                          <span className="shrink-0 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                            {s.waiting_review_count} 待审
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                        <span>{s.episode_count ?? 0} 期</span>
+                        <span>·</span>
+                        <span>{s.series_asset_count ?? 0} 共享图</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
 
-          <div className="space-y-1.5">
-            {seriesList.length === 0 ? (
-              <div className="card-soft rounded-xl p-4 text-xs text-[#5B6475] space-y-2">
-                <p>还没有系列，点上方「新建」创建你的第一个科普系列，或由 Agent 通过 MCP/CLI 同步。</p>
+          {/* Storage & Dedup Telemetry Card */}
+          {stats && (
+            <div className="studio-surface rounded-xl p-3.5 space-y-2.5 text-xs">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                <Database className="h-3.5 w-3.5 text-[var(--accent)]" />
+                存储概览
               </div>
-            ) : (
-              seriesList.map((s) => {
-                const active = s.id === selectedSeriesId;
-                return (
-                  <button
-                    key={s.id}
-                    onClick={() => {
-                      setSelectedSeriesId(s.id);
-                      setSelectedEpisodeId(null);
-                      loadSeriesDetail(s.id);
-                    }}
-                    className={`w-full text-left rounded-xl p-3 transition border ${
-                      active
-                        ? "card-editorial"
-                        : "bg-white/70 border-[#E6DCC8] hover:bg-white"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm truncate">{s.name}</span>
-                      {(s.waiting_review_count || 0) > 0 && (
-                        <span className="rounded-full bg-[#FF6B35] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                          {s.waiting_review_count} 待审
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-[#5B6475]">
-                      <span>{s.episode_count ?? 0} 期</span>
-                      <span>·</span>
-                      <span>{s.series_asset_count ?? 0} 共享图</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-lg studio-subtle p-2">
+                  <div className="text-[10px] text-[var(--text-muted)]">永久资产</div>
+                  <div className="font-bold text-sm tabular-nums mt-0.5">{stats.active_assets}</div>
+                </div>
+                <div className="rounded-lg studio-subtle p-2">
+                  <div className="text-[10px] text-[var(--text-muted)]">历史版本</div>
+                  <div className="font-bold text-sm tabular-nums mt-0.5">{stats.total_versions}</div>
+                </div>
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] flex items-center justify-between">
+                <span>实际磁盘占用</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatBytes(stats.unique_bytes)}
+                </span>
+              </div>
+              {stats.saved_bytes > 0 && (
+                <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                  SHA-256 去重已节省 {formatBytes(stats.saved_bytes)}
+                </div>
+              )}
+            </div>
+          )}
         </aside>
 
         {/* Main Workspace */}
@@ -357,6 +480,7 @@ export function App() {
             <EpisodeView
               episodeId={selectedEpisodeId}
               stages={stages}
+              onToast={pushToast}
               onBack={() => {
                 setSelectedEpisodeId(null);
                 if (selectedSeriesId) loadAll(selectedSeriesId);
@@ -366,17 +490,19 @@ export function App() {
               }}
             />
           ) : !activeSeries ? (
-            <div className="card-editorial rounded-2xl p-10 text-center space-y-4">
-              <Sparkles className="h-10 w-10 text-[#FF6B35] mx-auto" />
-              <div className="space-y-1">
-                <h2 className="text-lg font-bold">欢迎来到 AI Explainer Hub</h2>
-                <p className="text-sm text-[#5B6475] max-w-md mx-auto">
-                  永久保存系列风格锚、角色设定图与姿势库，把每一期的文稿、镜头图、样片和交接状态留在云端，随时让不同 Agent 接力续做。
+            <div className="studio-elevated rounded-2xl p-12 text-center space-y-4">
+              <div className="mx-auto w-fit">
+                <BrandMark size={52} />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-lg font-bold">欢迎使用 Explainer Studio</h2>
+                <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto leading-relaxed">
+                  永久沉淀系列风格锚点、角色三视图与透明底姿势库，集中管理每期成片、封面、镜头审片与多 Agent 接力状态。
                 </p>
               </div>
               <button
                 onClick={() => setNewSeriesOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF6B35] px-4 py-2 text-sm font-semibold text-white hover:bg-[#e55a27]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-2.5 text-xs font-semibold text-white transition cursor-pointer"
               >
                 <Plus className="h-4 w-4" />
                 创建第一个系列
@@ -384,118 +510,165 @@ export function App() {
             </div>
           ) : (
             <div className="space-y-5">
-              {/* Series banner */}
-              <div className="card-editorial rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xl font-bold">{activeSeries.name}</h2>
-                    <code className="rounded bg-[#FFF8EC] border border-[#E6DCC8] px-2 py-0.5 text-xs text-[#5B6475]">
+              {/* Series Hero Header + KPI Strip */}
+              <div className="studio-surface rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2.5">
+                    <h1 className="text-xl font-bold tracking-tight">{activeSeries.name}</h1>
+                    <code className="rounded-md studio-subtle px-2 py-0.5 text-[11px] font-mono text-[var(--text-muted)]">
                       {activeSeries.id}
                     </code>
                   </div>
                   {activeSeries.description && (
-                    <p className="mt-1 text-xs text-[#5B6475]">{activeSeries.description}</p>
+                    <p className="text-xs text-[var(--text-secondary)] max-w-2xl">
+                      {activeSeries.description}
+                    </p>
                   )}
                 </div>
-                <button
-                  onClick={() => setNewEpOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#FF6B35] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#e55a27]"
-                >
-                  <Plus className="h-4 w-4" />
-                  新建分集
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setSeriesUploadOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl studio-surface hover:border-[var(--border-strong)] px-3.5 py-2 text-xs font-semibold transition cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    上传系列资产
+                  </button>
+                  <button
+                    onClick={() => setNewEpOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" />
+                    新建分集
+                  </button>
+                </div>
               </div>
 
-              {/* Series Tabs */}
-              <div className="flex flex-wrap items-center gap-2 border-b border-[#E6DCC8] pb-2">
-                <button
-                  onClick={() => setSeriesTab("episodes")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                    seriesTab === "episodes" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-                  }`}
-                >
-                  <Film className="h-4 w-4" />
-                  分集进度 ({episodes.length})
-                </button>
-                <button
-                  onClick={() => setSeriesTab("assets")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                    seriesTab === "assets" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-                  }`}
-                >
-                  <Layers className="h-4 w-4" />
-                  系列永久资产库 ({(activeSeries.assets || []).filter((a) => a.is_active).length})
-                </button>
-                <button
-                  onClick={() => setSeriesTab("config")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                    seriesTab === "config" ? "bg-[#1F2430] text-white" : "text-[#5B6475] hover:bg-white"
-                  }`}
-                >
-                  <BookOpen className="h-4 w-4" />
-                  series.json & USER_STYLE
-                </button>
+              {/* Clean Studio Tabs */}
+              <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border)]">
+                {[
+                  { id: "episodes", label: `分集工作台 (${episodes.length})`, icon: Film },
+                  {
+                    id: "assets",
+                    label: `系列永久资产库 (${(activeSeries.assets || []).filter((a) => a.is_active).length})`,
+                    icon: Layers,
+                  },
+                  { id: "config", label: "series.json & 风格规矩", icon: BookOpen },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  const active = seriesTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => setSeriesTab(item.id as typeof seriesTab)}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition cursor-pointer ${
+                        active
+                          ? "border-[var(--accent)] text-[var(--text-primary)]"
+                          : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {item.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Tab: Episodes */}
+              {/* TAB: Visual Episode Cards with Cover Thumbnails */}
               {seriesTab === "episodes" && (
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   {episodes.length === 0 ? (
-                    <div className="sm:col-span-2 card-soft rounded-xl p-10 text-center text-sm text-[#5B6475]">
-                      该系列还没有分集。点击右上角「新建分集」或让 Agent 创建。
+                    <div className="sm:col-span-2 xl:col-span-3 studio-surface rounded-2xl p-12 text-center text-xs text-[var(--text-muted)]">
+                      该系列还没有分集。点击右上角「新建分集」开始制作第一期。
                     </div>
                   ) : (
                     episodes.map((ep) => {
                       const badge = STATUS_BADGE[ep.checkpoint_status] || STATUS_BADGE.working;
                       const stageName = stages.find((s) => s.stage === ep.stage)?.name || `阶段 ${ep.stage}`;
+                      const pct = Math.round(((ep.stage + 1) / 10) * 100);
                       return (
                         <button
                           key={ep.id}
                           onClick={() => setSelectedEpisodeId(ep.id)}
-                          className="card-soft rounded-xl p-4 text-left hover:border-[#1F2430] transition space-y-2.5 flex flex-col"
+                          className="studio-surface rounded-2xl overflow-hidden text-left hover:shadow-md hover:border-[var(--border-strong)] transition group flex flex-col cursor-pointer"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="shrink-0 rounded bg-[#FFBF3C] px-1.5 py-0.5 text-[11px] font-mono font-bold">
+                          {/* 16:9 Cover Thumbnail */}
+                          <div className="relative aspect-video bg-[var(--bg-subtle)] overflow-hidden border-b border-[var(--border)]">
+                            {ep.cover_url ? (
+                              <img
+                                src={ep.cover_url}
+                                alt={ep.title}
+                                className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center text-[var(--text-muted)] gap-1.5">
+                                <Sparkles className="h-7 w-7 opacity-30" />
+                                <span className="text-[11px]">待生成封面</span>
+                              </div>
+                            )}
+
+                            <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                              <span className="rounded-md bg-slate-950/80 backdrop-blur-xs px-2 py-0.5 text-[11px] font-mono font-bold text-white">
                                 EP{String(ep.episode_no).padStart(2, "0")}
                               </span>
-                              <span className="font-bold text-sm truncate">{ep.title}</span>
-                            </div>
-                            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
-                              {badge.label}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-[#5B6475]">
-                            <FolderKanban className="h-3.5 w-3.5 text-[#FF6B35]" />
-                            <span>
-                              阶段 {ep.stage}/9 · {stageName}
-                            </span>
-                          </div>
-
-                          <div className="w-full h-1.5 rounded-full bg-[#EFE6D5] overflow-hidden">
-                            <div
-                              className="h-full bg-[#2EC4B6] rounded-full transition-all"
-                              style={{ width: `${Math.round(((ep.stage + 1) / 10) * 100)}%` }}
-                            />
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B6475] pt-1">
-                            <div className="flex items-center gap-2">
-                              <span>{ep.asset_count ?? 0} 资产</span>
-                              {(ep.rejected_asset_count || 0) > 0 && (
-                                <span className="text-red-600 font-semibold">
-                                  {ep.rejected_asset_count} 打回
-                                </span>
-                              )}
-                              {ep.locked_by && (
-                                <span className="inline-flex items-center gap-0.5 text-[#FF6B35]">
-                                  <Lock className="h-3 w-3" />
-                                  {ep.locked_by}
+                              {ep.has_final_video && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/90 px-2 py-0.5 text-[10px] font-semibold text-white">
+                                  <Play className="h-2.5 w-2.5 fill-current" />
+                                  成片可播
                                 </span>
                               )}
                             </div>
-                            <span>{formatTime(ep.updated_at)}</span>
+
+                            <div className="absolute top-2.5 right-2.5">
+                              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold backdrop-blur-sm ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Card Body */}
+                          <div className="p-4 flex-1 flex flex-col gap-2.5">
+                            <div>
+                              <h3 className="font-bold text-sm leading-snug line-clamp-1 group-hover:text-[var(--accent)] transition">
+                                {ep.title}
+                              </h3>
+                              <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mt-1">
+                                <FolderKanban className="h-3.5 w-3.5 text-[var(--accent)]" />
+                                <span className="truncate">
+                                  阶段 {ep.stage}/9 · {stageName}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="w-full h-1.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all"
+                                style={{
+                                  width: `${pct}%`,
+                                  background: "linear-gradient(90deg, #FF6B35, #5B5CE6)",
+                                }}
+                              />
+                            </div>
+
+                            <div className="mt-auto pt-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                              <div className="flex items-center gap-2">
+                                <span>{ep.asset_count ?? 0} 资产</span>
+                                {(ep.rejected_asset_count || 0) > 0 && (
+                                  <span className="text-rose-500 font-semibold">
+                                    {ep.rejected_asset_count} 打回
+                                  </span>
+                                )}
+                                {ep.locked_by && (
+                                  <span className="inline-flex items-center gap-0.5 text-amber-500">
+                                    <Lock className="h-3 w-3" />
+                                    {ep.locked_by}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="inline-flex items-center gap-1">
+                                <Clock className="h-3 w-3" />
+                                {formatTime(ep.updated_at)}
+                              </span>
+                            </div>
                           </div>
                         </button>
                       );
@@ -504,7 +677,7 @@ export function App() {
                 </div>
               )}
 
-              {/* Tab: Series Permanent Assets (Categorized Vault) */}
+              {/* TAB: Categorized Series Vault */}
               {seriesTab === "assets" && (() => {
                 const allSeriesAssets: Asset[] = activeSeries.assets || [];
                 const anchors = allSeriesAssets.filter((a) => a.category === "style_anchor");
@@ -517,36 +690,18 @@ export function App() {
 
                 return (
                   <div className="space-y-4">
-                    <div className="rounded-xl bg-[#2EC4B6]/10 border border-[#2EC4B6]/30 px-4 py-2.5 text-xs text-[#126E65] flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        跨期永久复用的系列资产库：任意 Agent 拉取本系列新的一期时，会自动同步到本地{" "}
-                        <code className="font-mono">public/assets/series/</code> 保持画风与角色完全一致。
+                    <div className="studio-subtle rounded-xl px-4 py-3 text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                        跨期永久复用的系列资产库：新开第 2、3… 期时，任意 Agent 拉取即自动复用以下画风与角色。
                       </span>
-                      <button
-                        onClick={() => setSeriesUploadOpen((v) => !v)}
-                        className="shrink-0 rounded-lg bg-[#FF6B35] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#e55a27]"
-                      >
-                        + 上传系列资产
-                      </button>
                     </div>
-
-                    {seriesUploadOpen && (
-                      <AssetUploadForm
-                        scope="series"
-                        seriesId={activeSeries.id}
-                        defaultUploadPrefix="public/assets/series/characters/"
-                        onUploaded={() => loadAll(activeSeries.id)}
-                        onClose={() => setSeriesUploadOpen(false)}
-                      />
-                    )}
 
                     <CollapsibleSection title="风格锚点（全系列画风基准）" count={uniqCount(anchors)} defaultOpen={true}>
                       <AssetGrid
                         assets={anchors}
-                        scope="series"
-                        seriesId={activeSeries.id}
-                        defaultUploadPrefix="public/assets/series/style/"
                         emptyText="暂未上传风格锚点。"
+                        onToast={pushToast}
                         onChanged={() => loadAll(activeSeries.id)}
                       />
                     </CollapsibleSection>
@@ -554,26 +709,22 @@ export function App() {
                     <CollapsibleSection title="角色设定图（三视图与表情基准）" count={uniqCount(sheets)} defaultOpen={true}>
                       <AssetGrid
                         assets={sheets}
-                        scope="series"
-                        seriesId={activeSeries.id}
-                        defaultUploadPrefix="public/assets/series/characters/"
                         emptyText="暂未上传角色设定图。"
+                        onToast={pushToast}
                         onChanged={() => loadAll(activeSeries.id)}
                       />
                     </CollapsibleSection>
 
                     <CollapsibleSection
-                      title="透明底角色姿势库（各期直接叠加动画）"
+                      title="透明底角色姿势库（动画直接叠加）"
                       count={uniqCount(poses)}
                       badge="透明 PNG"
                       defaultOpen={true}
                     >
                       <AssetGrid
                         assets={poses}
-                        scope="series"
-                        seriesId={activeSeries.id}
-                        defaultUploadPrefix="public/assets/series/characters/"
                         emptyText="暂未上传角色姿势图。"
+                        onToast={pushToast}
                         onChanged={() => loadAll(activeSeries.id)}
                       />
                     </CollapsibleSection>
@@ -582,9 +733,7 @@ export function App() {
                       <CollapsibleSection title="BGM / 其他共享素材" count={uniqCount(others)} defaultOpen={false}>
                         <AssetGrid
                           assets={others}
-                          scope="series"
-                          seriesId={activeSeries.id}
-                          defaultUploadPrefix="public/assets/series/"
+                          onToast={pushToast}
                           onChanged={() => loadAll(activeSeries.id)}
                         />
                       </CollapsibleSection>
@@ -593,44 +742,39 @@ export function App() {
                 );
               })()}
 
-              {/* Tab: Series Config & USER_STYLE */}
+              {/* TAB: Series Config & USER_STYLE */}
               {seriesTab === "config" && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="text-xs text-[#5B6475]">
-                      改这里会自动同步给所有接力 Agent（拉取时落盘为 series.json 与 USER_STYLE.md）
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-[var(--text-secondary)]">
+                      所有接力 Agent 拉取分集时都会自动同步这两份系列配置
                     </div>
                     <button
                       onClick={handleSaveSeriesConfig}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1F2430] px-3.5 py-1.5 text-xs font-semibold text-white"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer"
                     >
                       <Save className="h-3.5 w-3.5" />
                       保存配置
                     </button>
                   </div>
-                  {cfgMsg && (
-                    <div className="rounded-lg bg-[#FFFDF7] border border-[#E6DCC8] px-3 py-2 text-xs">
-                      {cfgMsg}
-                    </div>
-                  )}
                   <div className="grid gap-4 lg:grid-cols-2">
-                    <div className="card-soft rounded-xl p-4 space-y-2">
+                    <div className="studio-surface rounded-2xl p-4 space-y-2">
                       <div className="font-mono text-xs font-bold">series.json</div>
                       <textarea
-                        rows={20}
+                        rows={22}
                         value={cfgJsonText}
                         onChange={(e) => setCfgJsonText(e.target.value)}
-                        className="w-full rounded-lg border border-[#E6DCC8] bg-white p-3 font-mono text-xs"
+                        className="studio-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
                       />
                     </div>
-                    <div className="card-soft rounded-xl p-4 space-y-2">
+                    <div className="studio-surface rounded-2xl p-4 space-y-2">
                       <div className="font-mono text-xs font-bold">conventions/USER_STYLE.md</div>
                       <textarea
-                        rows={20}
+                        rows={22}
                         value={userStyleText}
                         onChange={(e) => setUserStyleText(e.target.value)}
                         placeholder="# 我的规矩（USER_STYLE）..."
-                        className="w-full rounded-lg border border-[#E6DCC8] bg-white p-3 font-mono text-xs"
+                        className="studio-input w-full rounded-xl p-3 font-mono text-xs leading-relaxed"
                       />
                     </div>
                   </div>
@@ -641,68 +785,81 @@ export function App() {
         </main>
       </div>
 
-      {/* Settings Modal */}
+      {/* Modals & Toasts */}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
-      {/* New Series Modal */}
+      {activeSeries && (
+        <DropUploadModal
+          open={seriesUploadOpen}
+          onClose={() => setSeriesUploadOpen(false)}
+          scope="series"
+          seriesId={activeSeries.id}
+          defaultPrefix="public/assets/series/characters/"
+          onUploaded={async () => {
+            await loadAll(activeSeries.id);
+            pushToast("success", "系列资产上传完成");
+          }}
+        />
+      )}
+
       {newSeriesOpen && (
         <div
           onClick={() => setNewSeriesOpen(false)}
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateSeries}
-            className="card-editorial rounded-2xl max-w-md w-full p-5 space-y-4"
+            className="studio-elevated rounded-2xl max-w-md w-full p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold">新建视频系列</h3>
+              <h3 className="font-bold text-sm">新建视频系列</h3>
               <button type="button" onClick={() => setNewSeriesOpen(false)}>
-                <X className="h-4 w-4 text-[#5B6475]" />
+                <X className="h-4 w-4 text-[var(--text-muted)]" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-semibold mb-1">系列 ID（slug，小写字母/数字/连字符）</label>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">系列 ID（slug）</label>
                 <input
                   required
                   value={nsId}
                   onChange={(e) => setNsId(e.target.value)}
                   placeholder="ai-dabaihua"
-                  className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2 font-mono"
+                  className="studio-input w-full rounded-lg px-3 py-2 font-mono"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">系列名称</label>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">系列名称</label>
                 <input
                   required
                   value={nsName}
                   onChange={(e) => setNsName(e.target.value)}
                   placeholder="AI 大白话"
-                  className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2"
+                  className="studio-input w-full rounded-lg px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">简介（可选）</label>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">简介（可选）</label>
                 <input
                   value={nsDesc}
                   onChange={(e) => setNsDesc(e.target.value)}
                   placeholder="面向普通人的 3–5 分钟 B 站中文 AI 科普"
-                  className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2"
+                  className="studio-input w-full rounded-lg px-3 py-2"
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setNewSeriesOpen(false)}
-                className="rounded-lg border border-[#E6DCC8] px-3 py-1.5 text-xs"
+                className="rounded-lg studio-surface px-3.5 py-1.5 text-xs"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#1F2430] px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
               >
                 创建
               </button>
@@ -711,78 +868,77 @@ export function App() {
         </div>
       )}
 
-      {/* New Episode Modal */}
       {newEpOpen && (
         <div
           onClick={() => setNewEpOpen(false)}
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateEpisode}
-            className="card-editorial rounded-2xl max-w-md w-full p-5 space-y-4"
+            className="studio-elevated rounded-2xl max-w-md w-full p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-bold">新建分集</h3>
+              <h3 className="font-bold text-sm">新建分集</h3>
               <button type="button" onClick={() => setNewEpOpen(false)}>
-                <X className="h-4 w-4 text-[#5B6475]" />
+                <X className="h-4 w-4 text-[var(--text-muted)]" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className="block font-semibold mb-1">分集 Slug</label>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">分集 Slug</label>
                   <input
                     required
                     value={neSlug}
                     onChange={(e) => setNeSlug(e.target.value)}
-                    placeholder="ep01-llm-vs-agent"
-                    className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2 font-mono"
+                    placeholder="ep02-rag"
+                    className="studio-input w-full rounded-lg px-3 py-2 font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold mb-1">期数（留空自动）</label>
+                  <label className="block font-medium text-[var(--text-secondary)] mb-1">期数</label>
                   <input
                     type="number"
                     min={1}
                     value={neNo}
                     onChange={(e) => setNeNo(e.target.value)}
-                    placeholder="1"
-                    className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2 font-mono"
+                    placeholder="自动"
+                    className="studio-input w-full rounded-lg px-3 py-2 font-mono"
                   />
                 </div>
               </div>
               <div>
-                <label className="block font-semibold mb-1">标题</label>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">标题</label>
                 <input
                   required
                   value={neTitle}
                   onChange={(e) => setNeTitle(e.target.value)}
-                  placeholder="大模型和 Agent 到底差在哪"
-                  className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2"
+                  placeholder="RAG 到底是什么？"
+                  className="studio-input w-full rounded-lg px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">顶部标题条短主题（≤10 字，可选）</label>
+                <label className="block font-medium text-[var(--text-secondary)] mb-1">顶部标题条短主题（≤10 字）</label>
                 <input
                   value={neTopic}
                   onChange={(e) => setNeTopic(e.target.value)}
-                  placeholder="大模型 vs Agent"
-                  className="w-full rounded-lg border border-[#E6DCC8] bg-white px-3 py-2"
+                  placeholder="RAG 原理"
+                  className="studio-input w-full rounded-lg px-3 py-2"
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setNewEpOpen(false)}
-                className="rounded-lg border border-[#E6DCC8] px-3 py-1.5 text-xs"
+                className="rounded-lg studio-surface px-3.5 py-1.5 text-xs"
               >
                 取消
               </button>
               <button
                 type="submit"
-                className="rounded-lg bg-[#FF6B35] px-4 py-1.5 text-xs font-semibold text-white"
+                className="rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
               >
                 创建并打开
               </button>
@@ -790,6 +946,8 @@ export function App() {
           </form>
         </div>
       )}
+
+      <ToastStack items={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
     </div>
   );
 }

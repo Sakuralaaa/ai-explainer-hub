@@ -1,4 +1,4 @@
-import type { ActivityLog, ApiToken, Asset, Episode, Series, StageMeta } from "./types";
+import type { ActivityLog, ApiToken, Asset, Episode, HubStats, Series, StageMeta } from "./types";
 
 async function req<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -17,7 +17,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
       const data = await res.json();
       if (data?.detail) msg = String(data.detail);
     } catch {
-      // ignore non-json error
+      // ignore
     }
     throw new Error(msg);
   }
@@ -35,6 +35,7 @@ export const api = {
       body: JSON.stringify({ password }),
     }),
   logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  stats: () => req<HubStats>("/api/stats"),
 
   listSeries: () => req<{ series: Series[] }>("/api/series"),
   getSeries: (id: string) => req<Series>(`/api/series/${encodeURIComponent(id)}`),
@@ -78,6 +79,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  deleteEpisode: (id: string) =>
+    req<{ ok: boolean }>(`/api/episodes/${encodeURIComponent(id)}`, { method: "DELETE" }),
   releaseEpisode: (id: string, payload: Record<string, unknown> = {}) =>
     req<Episode>(`/api/episodes/${encodeURIComponent(id)}/release`, {
       method: "POST",
@@ -114,6 +117,13 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ review_status, review_note }),
     }),
+  batchReviewAssets: (asset_ids: string[], review_status: string, review_note = "") =>
+    req<{ updated: number }>("/api/assets/batch-review", {
+      method: "POST",
+      body: JSON.stringify({ asset_ids, review_status, review_note }),
+    }),
+  deleteAsset: (id: string) =>
+    req<{ ok: boolean }>(`/api/assets/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   listActivity: (params: { series_id?: string; episode_id?: string; limit?: number }) => {
     const sp = new URLSearchParams();
@@ -136,7 +146,8 @@ export const api = {
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function formatTime(iso: string | null | undefined): string {
@@ -151,4 +162,8 @@ export function formatTime(iso: string | null | undefined): string {
   } catch {
     return iso;
   }
+}
+
+export function naturalCompare(a: string, b: string): number {
+  return a.localeCompare(b, "zh-CN", { numeric: true, sensitivity: "base" });
 }

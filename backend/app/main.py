@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import io
 import json
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -107,11 +109,22 @@ class AssetReviewBody(BaseModel):
     review_note: str = ""
 
 
+class BatchReviewBody(BaseModel):
+    asset_ids: list[str]
+    review_status: str
+    review_note: str = ""
+
+
 # ---------- Health & Auth ----------
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "service": "ai-explainer-hub", "version": "0.1.0"}
+    return {"ok": True, "service": "ai-explainer-hub", "version": "0.2.0"}
+
+
+@app.get("/api/stats")
+def api_stats(_: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    return service.get_hub_stats()
 
 
 @app.get("/api/auth/status")
@@ -419,6 +432,59 @@ def api_review_asset(
         review_status=body.review_status,
         review_note=body.review_note,
         actor=principal.actor,
+    )
+
+
+@app.post("/api/assets/batch-review")
+def api_batch_review_assets(
+    body: BatchReviewBody, principal: AuthPrincipal = Depends(require_auth)
+) -> dict[str, Any]:
+    return service.batch_review_assets(
+        body.asset_ids,
+        review_status=body.review_status,
+        review_note=body.review_note,
+        actor=principal.actor,
+    )
+
+
+@app.delete("/api/assets/{asset_id}")
+def api_delete_asset(
+    asset_id: str, principal: AuthPrincipal = Depends(require_auth)
+) -> dict[str, Any]:
+    return service.delete_asset_by_id(asset_id, actor=principal.actor)
+
+
+@app.get("/api/episodes/{episode_ref}/export-zip")
+def api_export_episode_zip(
+    episode_ref: str,
+    series_id: str | None = None,
+    include_video: bool = Query(False),
+    _: AuthPrincipal = Depends(require_auth),
+):
+    """Package ready-to-upload Bilibili publish kit (cover, subtitles, bilibili.md, qc report, optional final.mp4)."""
+    ep = service.get_episode_detail(episode_ref, series_id=series_id, include_docs=True)
+    active_map = {a["logical_path"]: a for a in ep["assets"] if a["is_active"]}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for doc_key in ("publish/bilibili.md", "qc/report.md", "script.md"):
+            if ep.get("docs", {}).get(doc_key):
+                zf.writestr(doc_key, ep["docs"][doc_key])
+        wanted = ["publish/cover.jpg", "out/cover.png", "out/subtitles.srt"]
+        if include_video:
+            wanted.append("out/final.mp4")
+        for lp in wanted:
+            a = active_map.get(lp)
+            if not a:
+                continue
+            bp = blob_path(a["sha256"])
+            if bp.exists():
+                zf.write(bp, arcname=lp)
+    buf.seek(0)
+    fname = f"{ep['slug']}-publish-kit.zip"
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
 
 

@@ -262,8 +262,37 @@ def list_episodes(series_id: str | None = None) -> list[dict[str, Any]]:
                 "SELECT COUNT(*) FROM assets WHERE episode_id = ? AND is_active = 1 AND review_status = 'rejected'",
                 (r["id"],),
             ).fetchone()[0]
+            cover_row = conn.execute(
+                """
+                SELECT id FROM assets
+                WHERE episode_id = ? AND is_active = 1
+                  AND logical_path IN ('publish/cover.jpg', 'out/cover.png', 'public/assets/shots/cover-bg.png')
+                ORDER BY CASE logical_path
+                    WHEN 'publish/cover.jpg' THEN 1
+                    WHEN 'out/cover.png' THEN 2
+                    ELSE 3 END
+                LIMIT 1
+                """,
+                (r["id"],),
+            ).fetchone()
+            final_row = conn.execute(
+                """
+                SELECT id, size_bytes FROM assets
+                WHERE episode_id = ? AND is_active = 1
+                  AND logical_path IN ('out/final.mp4', 'out/shots/sample.mp4', 'out/video.mp4')
+                ORDER BY CASE logical_path
+                    WHEN 'out/final.mp4' THEN 1
+                    WHEN 'out/shots/sample.mp4' THEN 2
+                    ELSE 3 END
+                LIMIT 1
+                """,
+                (r["id"],),
+            ).fetchone()
             item["asset_count"] = asset_cnt
             item["rejected_asset_count"] = rejected_cnt
+            item["cover_url"] = f"/files/{cover_row['id']}" if cover_row else None
+            item["has_final_video"] = bool(final_row)
+            item["final_video_url"] = f"/files/{final_row['id']}" if final_row else None
             out.append(item)
         return out
 
@@ -781,3 +810,113 @@ def list_activity(series_id: str | None = None, episode_ref: str | None = None, 
             }
             for r in rows
         ]
+
+
+def delete_asset_by_id(asset_id: str, actor: str = "owner") -> dict[str, Any]:
+    from .storage import blob_path
+
+    with db_tx() as conn:
+        row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        sha = row["sha256"]
+        was_active = bool(row["is_active"])
+        conn.execute("DELETE FROM assets WHERE id = ?", (asset_id,))
+        if was_active:
+            if row["episode_id"] is None:
+                prev = conn.execute(
+                    """
+                    SELECT id FROM assets
+                    WHERE scope = ? AND series_id = ? AND episode_id IS NULL AND logical_path = ?
+                    ORDER BY version DESC LIMIT 1
+                    """,
+                    (row["scope"], row["series_id"], row["logical_path"]),
+                ).fetchone()
+            else:
+                prev = conn.execute(
+                    """
+                    SELECT id FROM assets
+                    WHERE scope = ? AND series_id = ? AND episode_id = ? AND logical_path = ?
+                    ORDER BY version DESC LIMIT 1
+                    """,
+                    (row["scope"], row["series_id"], row["episode_id"], row["logical_path"]),
+                ).fetchone()
+            if prev:
+                conn.execute("UPDATE assets SET is_active = 1 WHERE id = ?", (prev["id"],))
+        log_activity(
+            conn,
+            row["series_id"],
+            actor,
+            "asset.delete",
+            f"删除 {row['logical_path']} (v{row['version']})",
+            episode_id=row["episode_id"],
+        )
+        still_used = conn.execute("SELECT 1 FROM assets WHERE sha256 = ? LIMIT 1", (sha,)).fetchone()
+    if not still_used:
+        try:
+            blob_path(sha).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"ok": True, "deleted_id": asset_id}
+
+
+def batch_review_assets(
+    asset_ids: list[str],
+    review_status: str,
+    review_note: str = "",
+    actor: str = "owner",
+) -> dict[str, Any]:
+    if review_status not in ("pending", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="review_status 必须是 pending | approved | rejected")
+    if not asset_ids:
+        return {"updated": 0}
+    with db_tx() as conn:
+        placeholders = ",".join("?" for _ in asset_ids)
+        rows = conn.execute(
+            f"SELECT id, series_id, episode_id FROM assets WHERE id IN ({placeholders})",
+            asset_ids,
+        ).fetchall()
+        conn.execute(
+            f"UPDATE assets SET review_status = ?, review_note = ? WHERE id IN ({placeholders})",
+            (review_status, review_note.strip(), *asset_ids),
+        )
+        if rows:
+            label = {"approved": "批量通过", "rejected": "批量打回", "pending": "批量重置"}[review_status]
+            log_activity(
+                conn,
+                rows[0]["series_id"],
+                actor,
+                "asset.batch_review",
+                f"{label} {len(rows)} 项资产",
+                episode_id=rows[0]["episode_id"],
+            )
+    return {"updated": len(rows)}
+
+
+def get_hub_stats() -> dict[str, Any]:
+    with db_tx() as conn:
+        series_count = conn.execute("SELECT COUNT(*) FROM series").fetchone()[0]
+        episode_count = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
+        waiting_review_count = conn.execute(
+            "SELECT COUNT(*) FROM episodes WHERE checkpoint_status = 'waiting_review'"
+        ).fetchone()[0]
+        published_count = conn.execute(
+            "SELECT COUNT(*) FROM episodes WHERE checkpoint_status = 'published'"
+        ).fetchone()[0]
+        active_assets = conn.execute("SELECT COUNT(*) FROM assets WHERE is_active = 1").fetchone()[0]
+        total_versions = conn.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
+        logical_bytes = conn.execute("SELECT COALESCE(SUM(size_bytes), 0) FROM assets").fetchone()[0]
+        unique_bytes = conn.execute(
+            "SELECT COALESCE(SUM(sz), 0) FROM (SELECT MAX(size_bytes) AS sz FROM assets GROUP BY sha256)"
+        ).fetchone()[0]
+        return {
+            "series_count": series_count,
+            "episode_count": episode_count,
+            "waiting_review_count": waiting_review_count,
+            "published_count": published_count,
+            "active_assets": active_assets,
+            "total_versions": total_versions,
+            "logical_bytes": logical_bytes,
+            "unique_bytes": unique_bytes,
+            "saved_bytes": max(0, logical_bytes - unique_bytes),
+        }

@@ -4,6 +4,18 @@ export interface StageMeta {
   checkpoint: number | null;
 }
 
+export interface HubStats {
+  series_count: number;
+  episode_count: number;
+  waiting_review_count: number;
+  published_count: number;
+  active_assets: number;
+  total_versions: number;
+  logical_bytes: number;
+  unique_bytes: number;
+  saved_bytes: number;
+}
+
 export interface Series {
   id: string;
   name: string;
@@ -47,6 +59,9 @@ export interface Episode {
   updated_at: string;
   asset_count?: number;
   rejected_asset_count?: number;
+  cover_url?: string | null;
+  has_final_video?: boolean;
+  final_video_url?: string | null;
   assets?: Asset[];
 }
 
@@ -91,4 +106,10 @@ export interface ApiToken {
   last_used_at: string | null;
   created_at: string;
   revoked_at: string | null;
+}
+
+export interface ToastItem {
+  id: string;
+  kind: "success" | "error" | "info";
+  message: string;
 }

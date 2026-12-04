@@ -108,3 +108,84 @@ def infer_category(logical_path: str, scope: str) -> str:
     if "/shots/" in p or p.endswith((".png", ".jpg", ".jpeg", ".webp", ".svg")):
         return "shot_image"
     return "other"
+
+
+async def store_async_iter(chunks, max_bytes: int) -> tuple[str, int]:
+    """Async twin of store_stream for raw request bodies (signed PUT uploads)."""
+    blobs_dir = get_settings().blobs_dir
+    blobs_dir.mkdir(parents=True, exist_ok=True)
+    h = hashlib.sha256()
+    total = 0
+    fd, tmp_name = tempfile.mkstemp(prefix=".upload-", dir=str(blobs_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"文件超过 {max_bytes // (1024 * 1024)} MB 上限")
+                h.update(chunk)
+                out.write(chunk)
+        digest = h.hexdigest()
+        dest = blob_path(digest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists():
+            os.replace(tmp_path, dest)
+        else:
+            tmp_path.unlink(missing_ok=True)
+        return digest, total
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def store_bytes(data: bytes, max_bytes: int) -> tuple[str, int]:
+    import io
+
+    return store_stream(io.BytesIO(data), max_bytes=max_bytes)
+
+
+def probe_mp4_duration(path: Path) -> float | None:
+    """Read duration from an MP4/MOV 'moov/mvhd' box without loading the file. Returns seconds or None."""
+    import struct
+
+    try:
+        size_total = path.stat().st_size
+    except OSError:
+        return None
+    with path.open("rb") as f:
+
+        def walk(start: int, end: int, want: list[bytes]) -> float | None:
+            pos = start
+            while pos + 8 <= end:
+                f.seek(pos)
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    return None
+                size, kind = struct.unpack(">I4s", hdr)
+                header_len = 8
+                if size == 1:
+                    size = struct.unpack(">Q", f.read(8))[0]
+                    header_len = 16
+                elif size == 0:
+                    size = end - pos
+                if size < header_len:
+                    return None
+                if kind == want[0]:
+                    if len(want) > 1:
+                        return walk(pos + header_len, pos + size, want[1:])
+                    body = f.read(min(size - header_len, 32))
+                    version = body[0]
+                    if version == 1:
+                        timescale, duration = struct.unpack(">IQ", body[20:32])
+                    else:
+                        timescale, duration = struct.unpack(">II", body[12:20])
+                    if timescale:
+                        return round(duration / timescale, 2)
+                    return None
+                pos += size
+            return None
+
+        return walk(0, size_total, [b"moov", b"mvhd"])

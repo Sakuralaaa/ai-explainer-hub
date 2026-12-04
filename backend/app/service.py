@@ -9,21 +9,34 @@ from typing import Any
 
 from fastapi import HTTPException, status
 
-from .db import db_tx, log_activity, now_iso, parse_json_col
+from .db import db_tx, iso_z, log_activity, now_iso, parse_iso_z, parse_json_col
 from .storage import infer_category, normalize_logical_path
 
 STAGES = [
-    {"stage": 0, "name": "选题与系列定位", "checkpoint": 1},
-    {"stage": 1, "name": "联网调研", "checkpoint": None},
+    {"stage": 0, "name": "选题与定位", "checkpoint": 1},
+    {"stage": 1, "name": "资料调研", "checkpoint": None},
     {"stage": 2, "name": "口播稿", "checkpoint": 2},
-    {"stage": 3, "name": "分镜与 shots.json", "checkpoint": 3},
-    {"stage": 4, "name": "风格锚 / 角色 / 镜头图", "checkpoint": 4},
-    {"stage": 5, "name": "配音与逐字对齐", "checkpoint": None},
-    {"stage": 6, "name": "Remotion 动画", "checkpoint": None},
-    {"stage": 7, "name": "样片 / 封面 / 成片", "checkpoint": 5},
+    {"stage": 3, "name": "分镜", "checkpoint": 3},
+    {"stage": 4, "name": "画风、角色与镜头图", "checkpoint": 4},
+    {"stage": 5, "name": "配音与字幕对齐", "checkpoint": None},
+    {"stage": 6, "name": "动画制作", "checkpoint": None},
+    {"stage": 7, "name": "样片、封面与成片", "checkpoint": 5},
     {"stage": 8, "name": "质检与返工", "checkpoint": None},
-    {"stage": 9, "name": "B 站发布包", "checkpoint": None},
+    {"stage": 9, "name": "发布准备", "checkpoint": None},
 ]
+
+STATUS_LABELS = {
+    "working": "制作中",
+    "waiting_review": "等待确认",
+    "approved": "已确认",
+    "changes_requested": "需要返工",
+    "published": "已发布",
+}
+
+# Which file counts as the episode's cover / main video, in priority order.
+COVER_PATHS = ["publish/cover.jpg", "out/cover.png", "out/cover.jpg", "public/assets/shots/cover-bg.png"]
+VIDEO_PATHS = ["out/final.mp4", "out/shots/sample.mp4", "out/video.mp4"]
+VIDEO_KIND = {"out/final.mp4": "final", "out/shots/sample.mp4": "sample", "out/video.mp4": "render"}
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -42,7 +55,7 @@ def _is_lock_active(row: sqlite3.Row) -> bool:
     if not row["locked_by"] or not row["lock_expires_at"]:
         return False
     try:
-        exp = datetime.fromisoformat(row["lock_expires_at"].replace("Z", "+00:00"))
+        exp = parse_iso_z(row["lock_expires_at"])
         return exp > datetime.now(timezone.utc)
     except ValueError:
         return False
@@ -65,7 +78,8 @@ def serialize_series(row: sqlite3.Row, counts: dict[str, int] | None = None) -> 
 
 
 def serialize_episode(row: sqlite3.Row, include_docs: bool = False) -> dict[str, Any]:
-    docs = parse_json_col(row["docs_json"], {})
+    has_docs = "docs_json" in row.keys()
+    docs = parse_json_col(row["docs_json"], {}) if has_docs else {}
     lock_active = _is_lock_active(row)
     data: dict[str, Any] = {
         "id": row["id"],
@@ -79,7 +93,7 @@ def serialize_episode(row: sqlite3.Row, include_docs: bool = False) -> dict[str,
         "checkpoint_no": row["checkpoint_no"],
         "checkpoint_note": row["checkpoint_note"],
         "handoff_md": row["handoff_md"],
-        "doc_keys": sorted(docs.keys()),
+        "doc_keys": sorted(docs.keys()) if has_docs else None,
         "locked_by": row["locked_by"] if lock_active else None,
         "locked_at": row["locked_at"] if lock_active else None,
         "lock_expires_at": row["lock_expires_at"] if lock_active else None,
@@ -116,31 +130,35 @@ def serialize_asset(row: sqlite3.Row) -> dict[str, Any]:
 
 def list_series_all() -> list[dict[str, Any]]:
     with db_tx() as conn:
-        rows = conn.execute("SELECT * FROM series ORDER BY updated_at DESC").fetchall()
-        out = []
-        for r in rows:
-            ep_cnt = conn.execute(
-                "SELECT COUNT(*) FROM episodes WHERE series_id = ?", (r["id"],)
-            ).fetchone()[0]
-            waiting_cnt = conn.execute(
-                "SELECT COUNT(*) FROM episodes WHERE series_id = ? AND checkpoint_status = 'waiting_review'",
-                (r["id"],),
-            ).fetchone()[0]
-            asset_cnt = conn.execute(
-                "SELECT COUNT(*) FROM assets WHERE series_id = ? AND scope = 'series' AND is_active = 1",
-                (r["id"],),
-            ).fetchone()[0]
-            out.append(
-                serialize_series(
-                    r,
-                    {
-                        "episode_count": ep_cnt,
-                        "waiting_review_count": waiting_cnt,
-                        "series_asset_count": asset_cnt,
-                    },
-                )
+        rows = conn.execute(
+            """
+            SELECT s.*,
+                   COALESCE(e.n, 0) AS episode_count,
+                   COALESCE(e.waiting, 0) AS waiting_review_count,
+                   COALESCE(a.n, 0) AS series_asset_count
+            FROM series s
+            LEFT JOIN (
+                SELECT series_id, COUNT(*) AS n, SUM(checkpoint_status = 'waiting_review') AS waiting
+                FROM episodes GROUP BY series_id
+            ) e ON e.series_id = s.id
+            LEFT JOIN (
+                SELECT series_id, COUNT(*) AS n FROM assets
+                WHERE scope = 'series' AND is_active = 1 GROUP BY series_id
+            ) a ON a.series_id = s.id
+            ORDER BY s.updated_at DESC
+            """
+        ).fetchall()
+        return [
+            serialize_series(
+                r,
+                {
+                    "episode_count": r["episode_count"],
+                    "waiting_review_count": r["waiting_review_count"],
+                    "series_asset_count": r["series_asset_count"],
+                },
             )
-        return out
+            for r in rows
+        ]
 
 
 def get_series_by_id(series_id: str) -> dict[str, Any]:
@@ -220,6 +238,7 @@ def delete_series_by_id(series_id: str) -> None:
         cur = conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail=f"系列不存在：{series_id}")
+        log_activity(conn, series_id, "owner", "series.delete", f"删除了系列 {series_id}")
 
 
 def resolve_episode_row(conn: sqlite3.Connection, episode_ref: str, series_id: str | None = None) -> sqlite3.Row:
@@ -240,67 +259,102 @@ def resolve_episode_row(conn: sqlite3.Connection, episode_ref: str, series_id: s
     raise HTTPException(status_code=404, detail=f"分集不存在：{episode_ref}")
 
 
-def list_episodes(series_id: str | None = None) -> list[dict[str, Any]]:
+def _case_order(paths: list[str], col: str = "logical_path", default: int = 50) -> str:
+    whens = " ".join(f"WHEN '{p}' THEN {i}" for i, p in enumerate(paths, start=1))
+    return f"CASE {col} {whens} ELSE {default} END"
+
+
+_EPISODE_LIST_COLS = """
+    e.id, e.series_id, e.slug, e.episode_no, e.title, e.topic, e.stage, e.checkpoint_status,
+    e.checkpoint_no, e.checkpoint_note, e.handoff_md, e.locked_by, e.locked_at, e.lock_expires_at,
+    e.created_at, e.updated_at
+"""
+
+
+def list_episodes(series_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+    """One aggregated query: never touches docs_json, no per-episode round trips."""
+    cover_in = ",".join(f"'{p}'" for p in COVER_PATHS)
+    video_in = ",".join(f"'{p}'" for p in VIDEO_PATHS)
+    where = []
+    params: list[Any] = []
+    if series_id:
+        where.append("e.series_id = ?")
+        params.append(series_id)
+    if status:
+        where.append("e.checkpoint_status = ?")
+        params.append(status)
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+    order = "e.episode_no DESC, e.updated_at DESC" if series_id else "e.updated_at DESC"
+    sql = f"""
+        WITH act AS (
+            SELECT episode_id, COUNT(*) AS n, SUM(review_status = 'rejected') AS rej
+            FROM assets WHERE is_active = 1 AND episode_id IS NOT NULL GROUP BY episode_id
+        ),
+        cov AS (
+            SELECT episode_id, id,
+                   ROW_NUMBER() OVER (PARTITION BY episode_id ORDER BY {_case_order(COVER_PATHS, default=len(COVER_PATHS))}) AS rn
+            FROM assets
+            WHERE is_active = 1 AND episode_id IS NOT NULL
+              AND (logical_path IN ({cover_in})
+                   OR (category = 'cover' AND logical_path NOT LIKE 'qc/%' AND mime_type LIKE 'image/%'))
+        ),
+        vid AS (
+            SELECT episode_id, id, logical_path, meta_json,
+                   ROW_NUMBER() OVER (PARTITION BY episode_id ORDER BY {_case_order(VIDEO_PATHS)}) AS rn
+            FROM assets
+            WHERE is_active = 1 AND episode_id IS NOT NULL AND logical_path IN ({video_in})
+        ),
+        com AS (
+            SELECT episode_id, COUNT(*) AS n FROM comments WHERE status = 'open' GROUP BY episode_id
+        )
+        SELECT {_EPISODE_LIST_COLS},
+               s.name AS series_name,
+               COALESCE(act.n, 0) AS asset_count, COALESCE(act.rej, 0) AS rejected_asset_count,
+               cov.id AS cover_id, vid.id AS video_id, vid.logical_path AS video_path, vid.meta_json AS video_meta,
+               COALESCE(com.n, 0) AS open_comment_count
+        FROM episodes e
+        JOIN series s ON s.id = e.series_id
+        LEFT JOIN act ON act.episode_id = e.id
+        LEFT JOIN cov ON cov.episode_id = e.id AND cov.rn = 1
+        LEFT JOIN vid ON vid.episode_id = e.id AND vid.rn = 1
+        LEFT JOIN com ON com.episode_id = e.id
+        {where_sql}
+        ORDER BY {order}
+    """
     with db_tx() as conn:
-        if series_id:
-            rows = conn.execute(
-                "SELECT * FROM episodes WHERE series_id = ? ORDER BY episode_no DESC, updated_at DESC",
-                (series_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM episodes ORDER BY updated_at DESC"
-            ).fetchall()
-        out = []
-        for r in rows:
-            item = serialize_episode(r, include_docs=False)
-            asset_cnt = conn.execute(
-                "SELECT COUNT(*) FROM assets WHERE episode_id = ? AND is_active = 1",
-                (r["id"],),
-            ).fetchone()[0]
-            rejected_cnt = conn.execute(
-                "SELECT COUNT(*) FROM assets WHERE episode_id = ? AND is_active = 1 AND review_status = 'rejected'",
-                (r["id"],),
-            ).fetchone()[0]
-            cover_row = conn.execute(
-                """
-                SELECT id FROM assets
-                WHERE episode_id = ? AND is_active = 1
-                  AND logical_path IN ('publish/cover.jpg', 'out/cover.png', 'public/assets/shots/cover-bg.png')
-                ORDER BY CASE logical_path
-                    WHEN 'publish/cover.jpg' THEN 1
-                    WHEN 'out/cover.png' THEN 2
-                    ELSE 3 END
-                LIMIT 1
-                """,
-                (r["id"],),
-            ).fetchone()
-            final_row = conn.execute(
-                """
-                SELECT id, size_bytes FROM assets
-                WHERE episode_id = ? AND is_active = 1
-                  AND logical_path IN ('out/final.mp4', 'out/shots/sample.mp4', 'out/video.mp4')
-                ORDER BY CASE logical_path
-                    WHEN 'out/final.mp4' THEN 1
-                    WHEN 'out/shots/sample.mp4' THEN 2
-                    ELSE 3 END
-                LIMIT 1
-                """,
-                (r["id"],),
-            ).fetchone()
-            item["asset_count"] = asset_cnt
-            item["rejected_asset_count"] = rejected_cnt
-            item["cover_url"] = f"/files/{cover_row['id']}" if cover_row else None
-            item["has_final_video"] = bool(final_row)
-            item["final_video_url"] = f"/files/{final_row['id']}" if final_row else None
-            out.append(item)
-        return out
+        rows = conn.execute(sql, params).fetchall()
+    out = []
+    for r in rows:
+        item = serialize_episode(r, include_docs=False)
+        item.pop("doc_keys", None)
+        vmeta = parse_json_col(r["video_meta"], {}) if r["video_id"] else {}
+        item.update(
+            {
+                "series_name": r["series_name"],
+                "asset_count": r["asset_count"],
+                "rejected_asset_count": r["rejected_asset_count"],
+                "open_comment_count": r["open_comment_count"],
+                "cover_id": r["cover_id"],
+                "cover_url": f"/files/{r['cover_id']}" if r["cover_id"] else None,
+                "has_final_video": bool(r["video_id"]),
+                "final_video_url": f"/files/{r['video_id']}" if r["video_id"] else None,
+                "video_kind": VIDEO_KIND.get(r["video_path"]) if r["video_id"] else None,
+                "duration_sec": vmeta.get("duration_sec"),
+            }
+        )
+        out.append(item)
+    return out
 
 
 def get_episode_detail(episode_ref: str, series_id: str | None = None, include_docs: bool = True) -> dict[str, Any]:
     with db_tx() as conn:
         row = resolve_episode_row(conn, episode_ref, series_id)
         item = serialize_episode(row, include_docs=include_docs)
+        ser = conn.execute("SELECT name FROM series WHERE id = ?", (row["series_id"],)).fetchone()
+        item["series_name"] = ser["name"] if ser else row["series_id"]
+        item["open_comment_count"] = conn.execute(
+            "SELECT COUNT(*) FROM comments WHERE episode_id = ? AND status = 'open'", (row["id"],)
+        ).fetchone()[0]
         assets = conn.execute(
             """
             SELECT * FROM assets
@@ -422,9 +476,10 @@ def update_episode(
             )
             summary_parts = []
             if "stage" in patch:
-                summary_parts.append(f"阶段→{patch['stage']}")
+                st_name = STAGES[int(patch["stage"])]["name"]
+                summary_parts.append(f"进入「{st_name}」")
             if "checkpoint_status" in patch:
-                summary_parts.append(f"状态→{patch['checkpoint_status']}")
+                summary_parts.append(f"状态改为「{STATUS_LABELS.get(patch['checkpoint_status'], patch['checkpoint_status'])}」")
             if "handoff_md" in patch:
                 summary_parts.append("更新交接说明")
             if "docs" in patch:
@@ -449,6 +504,7 @@ def delete_episode_by_id(episode_ref: str, series_id: str | None = None) -> None
     with db_tx() as conn:
         row = resolve_episode_row(conn, episode_ref, series_id)
         conn.execute("DELETE FROM episodes WHERE id = ?", (row["id"],))
+        log_activity(conn, row["series_id"], "owner", "episode.delete", f"删除了第 {row['episode_no']} 期：{row['title']}")
 
 
 def claim_episode(
@@ -481,9 +537,9 @@ def claim_episode(
             """,
             (
                 agent,
-                now.isoformat().replace("+00:00", "Z"),
-                exp.isoformat().replace("+00:00", "Z"),
-                now.isoformat().replace("+00:00", "Z"),
+                iso_z(now),
+                iso_z(exp),
+                iso_z(now),
                 row["id"],
             ),
         )
@@ -560,6 +616,15 @@ def record_uploaded_asset(
     norm_path = normalize_logical_path(logical_path)
     cat = (category or "").strip() or infer_category(norm_path, scope)
     ts = now_iso()
+    if mime_type.startswith("video/") and not (meta or {}).get("duration_sec"):
+        from .storage import blob_path, probe_mp4_duration
+
+        try:
+            dur = probe_mp4_duration(blob_path(sha256))
+        except (OSError, ValueError):
+            dur = None
+        if dur:
+            meta = {**(meta or {}), "duration_sec": dur}
 
     with db_tx() as conn:
         if not conn.execute("SELECT 1 FROM series WHERE id = ?", (series_id,)).fetchone():
@@ -920,3 +985,321 @@ def get_hub_stats() -> dict[str, Any]:
             "unique_bytes": unique_bytes,
             "saved_bytes": max(0, logical_bytes - unique_bytes),
         }
+
+
+# ---------- Docs (fetch only the ones a view needs) ----------
+
+def get_episode_docs(episode_ref: str, keys: list[str] | None = None, series_id: str | None = None) -> dict[str, Any]:
+    with db_tx() as conn:
+        row = resolve_episode_row(conn, episode_ref, series_id)
+        docs = parse_json_col(row["docs_json"], {})
+    if keys:
+        docs = {k: docs[k] for k in keys if k in docs}
+    return {"episode_id": row["id"], "docs": docs}
+
+
+# ---------- Timecode comments ----------
+
+def _fmt_t(sec: float) -> str:
+    sec = max(0, int(round(sec)))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def serialize_comment(r: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "series_id": r["series_id"],
+        "episode_id": r["episode_id"],
+        "video_asset_id": r["video_asset_id"],
+        "video_label": r["video_label"],
+        "t_seconds": r["t_seconds"],
+        "timecode": _fmt_t(r["t_seconds"]),
+        "text": r["text"],
+        "status": r["status"],
+        "author": r["author"],
+        "resolve_note": r["resolve_note"],
+        "resolved_by": r["resolved_by"],
+        "resolved_at": r["resolved_at"],
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+    }
+
+
+def list_comments(episode_ref: str, status: str | None = "all", series_id: str | None = None) -> list[dict[str, Any]]:
+    with db_tx() as conn:
+        ep = resolve_episode_row(conn, episode_ref, series_id)
+        if status in ("open", "resolved"):
+            rows = conn.execute(
+                "SELECT * FROM comments WHERE episode_id = ? AND status = ? ORDER BY t_seconds, created_at",
+                (ep["id"], status),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM comments WHERE episode_id = ? ORDER BY t_seconds, created_at", (ep["id"],)
+            ).fetchall()
+        return [serialize_comment(r) for r in rows]
+
+
+def add_comment(
+    episode_ref: str,
+    *,
+    t_seconds: float,
+    text: str,
+    video_asset_id: str | None = None,
+    video_label: str = "",
+    actor: str = "owner",
+    series_id: str | None = None,
+) -> dict[str, Any]:
+    body = (text or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="留言内容不能为空")
+    if len(body) > 4000:
+        raise HTTPException(status_code=400, detail="留言太长了（最多 4000 字）")
+    t = max(0.0, float(t_seconds or 0))
+    ts = now_iso()
+    cid = uuid.uuid4().hex
+    with db_tx() as conn:
+        ep = resolve_episode_row(conn, episode_ref, series_id)
+        conn.execute(
+            """
+            INSERT INTO comments (id, series_id, episode_id, video_asset_id, video_label, t_seconds, text,
+                                  status, author, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+            """,
+            (cid, ep["series_id"], ep["id"], video_asset_id, video_label, t, body, actor, ts, ts),
+        )
+        conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (ts, ep["id"]))
+        log_activity(conn, ep["series_id"], actor, "comment.add", f"在 {_fmt_t(t)} 留言：{body[:60]}", episode_id=ep["id"],
+                     details={"comment_id": cid})
+        row = conn.execute("SELECT * FROM comments WHERE id = ?", (cid,)).fetchone()
+        return serialize_comment(row)
+
+
+def update_comment(
+    comment_id: str,
+    *,
+    status: str | None = None,
+    text: str | None = None,
+    resolve_note: str | None = None,
+    actor: str = "owner",
+) -> dict[str, Any]:
+    ts = now_iso()
+    with db_tx() as conn:
+        row = conn.execute("SELECT * FROM comments WHERE id = ?", (comment_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="留言不存在")
+        sets: list[str] = ["updated_at = ?"]
+        vals: list[Any] = [ts]
+        if text is not None:
+            if not text.strip():
+                raise HTTPException(status_code=400, detail="留言内容不能为空")
+            sets.append("text = ?")
+            vals.append(text.strip())
+        if resolve_note is not None:
+            sets.append("resolve_note = ?")
+            vals.append(resolve_note.strip())
+        summary = "修改了留言"
+        if status is not None:
+            if status not in ("open", "resolved"):
+                raise HTTPException(status_code=400, detail="status 只能是 open 或 resolved")
+            sets.append("status = ?")
+            vals.append(status)
+            if status == "resolved":
+                sets += ["resolved_by = ?", "resolved_at = ?"]
+                vals += [actor, ts]
+                summary = f"处理完 {_fmt_t(row['t_seconds'])} 的留言"
+            else:
+                sets += ["resolved_by = NULL", "resolved_at = NULL"]
+                summary = f"重新打开 {_fmt_t(row['t_seconds'])} 的留言"
+        vals.append(comment_id)
+        conn.execute(f"UPDATE comments SET {', '.join(sets)} WHERE id = ?", vals)
+        conn.execute("UPDATE episodes SET updated_at = ? WHERE id = ?", (ts, row["episode_id"]))
+        log_activity(conn, row["series_id"], actor, "comment.update", summary, episode_id=row["episode_id"],
+                     details={"comment_id": comment_id})
+        new_row = conn.execute("SELECT * FROM comments WHERE id = ?", (comment_id,)).fetchone()
+        return serialize_comment(new_row)
+
+
+def delete_comment(comment_id: str, actor: str = "owner") -> dict[str, Any]:
+    with db_tx() as conn:
+        row = conn.execute("SELECT * FROM comments WHERE id = ?", (comment_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="留言不存在")
+        conn.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+        log_activity(conn, row["series_id"], actor, "comment.delete", f"删除了 {_fmt_t(row['t_seconds'])} 的留言",
+                     episode_id=row["episode_id"])
+    return {"ok": True}
+
+
+# ---------- Change feed (cheap polling for the web UI) ----------
+
+def get_changes(since: int | None) -> dict[str, Any]:
+    """rev is the newest activity id; every meaningful write logs activity, so it moves on every change."""
+    with db_tx() as conn:
+        rev = conn.execute("SELECT COALESCE(MAX(id), 0) FROM activity_logs").fetchone()[0]
+        if since is None or since == rev:
+            return {"rev": rev, "changed": False, "episode_ids": [], "series_ids": []}
+        if since > rev:
+            return {"rev": rev, "changed": True, "full": True, "episode_ids": [], "series_ids": []}
+        rows = conn.execute(
+            "SELECT DISTINCT series_id, episode_id FROM activity_logs WHERE id > ? LIMIT 500", (since,)
+        ).fetchall()
+    return {
+        "rev": rev,
+        "changed": True,
+        "episode_ids": sorted({r["episode_id"] for r in rows if r["episode_id"]}),
+        "series_ids": sorted({r["series_id"] for r in rows if r["series_id"]}),
+    }
+
+
+# ---------- Resume: everything an agent needs to pick an episode back up ----------
+
+def resume_episode(episode_ref: str, series_id: str | None = None) -> dict[str, Any]:
+    with db_tx() as conn:
+        row = resolve_episode_row(conn, episode_ref, series_id)
+        ep = serialize_episode(row, include_docs=False)
+        rejected = conn.execute(
+            """
+            SELECT id, logical_path, shot_id, version, review_note, category FROM assets
+            WHERE episode_id = ? AND is_active = 1 AND review_status = 'rejected'
+            ORDER BY logical_path
+            """,
+            (row["id"],),
+        ).fetchall()
+        pending_cnt = conn.execute(
+            "SELECT COUNT(*) FROM assets WHERE episode_id = ? AND is_active = 1 AND review_status = 'pending'"
+            " AND category IN ('shot_image', 'cover', 'character_sheet', 'style_anchor')",
+            (row["id"],),
+        ).fetchone()[0]
+        comments = conn.execute(
+            "SELECT * FROM comments WHERE episode_id = ? AND status = 'open' ORDER BY t_seconds", (row["id"],)
+        ).fetchall()
+        present = {
+            r["logical_path"]
+            for r in conn.execute(
+                "SELECT logical_path FROM assets WHERE episode_id = ? AND is_active = 1 AND logical_path IN (?, ?, ?)",
+                (row["id"], *VIDEO_PATHS),
+            ).fetchall()
+        }
+        recent = conn.execute(
+            "SELECT actor, summary, created_at FROM activity_logs WHERE episode_id = ? ORDER BY id DESC LIMIT 8",
+            (row["id"],),
+        ).fetchall()
+
+    stage = int(row["stage"])
+    stage_meta = STAGES[stage]
+    next_stage = STAGES[stage + 1] if stage + 1 < len(STAGES) else None
+    status = row["checkpoint_status"]
+    todos: list[str] = []
+    if row["checkpoint_note"] and status == "changes_requested":
+        todos.append(f"按审片意见返工：{row['checkpoint_note']}")
+    for c in comments:
+        todos.append(f"[留言 {c['id']}] 成片 {_fmt_t(c['t_seconds'])} 处：{c['text']}")
+    for a in rejected:
+        label = a["shot_id"] or a["logical_path"]
+        todos.append(f"[打回 {a['id']}] 重做 {label}（第 {a['version']} 版）" + (f"：{a['review_note']}" if a["review_note"] else ""))
+
+    if ep["locked_by"]:
+        next_step = (
+            f"这一期正由 {ep['locked_by']} 占用（到 {ep['lock_expires_at']}）。"
+            "如果就是你自己，可以直接继续；否则先等它释放，确实需要接管时再用 hub_claim_episode(force=true)。"
+        )
+    elif todos:
+        next_step = (
+            f"先返工：共 {len(todos)} 项（见 todos）。重做的图/视频用 hub_upload_file 传同一路径（会自动成为新版本），"
+            "每处理完一条留言调用 hub_resolve_comment，全部完成后用 hub_release_episode 把状态设为 waiting_review 并写清交接说明。"
+        )
+    elif status == "waiting_review":
+        cp = row["checkpoint_no"] or stage_meta["checkpoint"]
+        next_step = f"正在等主人确认" + (f"第 {cp} 个确认点" if cp else "") + f"（{stage_meta['name']}）。先不要往下做，等状态变成 approved 或 changes_requested。"
+    elif status == "published":
+        next_step = "这一期已经发布，没有待办。"
+    elif status == "approved":
+        if next_stage:
+            next_step = f"当前阶段「{stage_meta['name']}」已确认，进入下一阶段「{next_stage['name']}」：先 hub_claim_episode，再把 stage 改为 {stage + 1}。"
+        else:
+            next_step = "全部阶段已确认，可以整理发布，完成后把状态设为 published。"
+    else:
+        next_step = f"继续当前阶段「{stage_meta['name']}」。先 hub_claim_episode 认领，再按交接说明接着做。"
+        if stage_meta["checkpoint"]:
+            next_step += f" 这一阶段做完后需要主人确认（第 {stage_meta['checkpoint']} 个确认点）：release 时设 checkpoint_status=waiting_review。"
+    if pending_cnt and status not in ("published",):
+        next_step += f"（另有 {pending_cnt} 张图还没被审，不影响继续。）"
+
+    return {
+        "episode_id": row["id"],
+        "series_id": row["series_id"],
+        "slug": row["slug"],
+        "title": row["title"],
+        "episode_no": row["episode_no"],
+        "stage": stage,
+        "stage_name": stage_meta["name"],
+        "next_stage": {"stage": stage + 1, "name": next_stage["name"]} if next_stage else None,
+        "checkpoint_status": status,
+        "checkpoint_status_label": STATUS_LABELS.get(status, status),
+        "checkpoint_no": row["checkpoint_no"],
+        "checkpoint_note": row["checkpoint_note"],
+        "locked_by": ep["locked_by"],
+        "lock_expires_at": ep["lock_expires_at"],
+        "handoff_md": row["handoff_md"],
+        "doc_keys": ep["doc_keys"],
+        "videos": {VIDEO_KIND[p]: (p in present) for p in VIDEO_PATHS},
+        "rejected_assets": [
+            {
+                "asset_id": a["id"],
+                "logical_path": a["logical_path"],
+                "shot_id": a["shot_id"],
+                "version": a["version"],
+                "note": a["review_note"],
+            }
+            for a in rejected
+        ],
+        "open_comments": [
+            {"comment_id": c["id"], "t_seconds": c["t_seconds"], "timecode": _fmt_t(c["t_seconds"]), "text": c["text"],
+             "video_label": c["video_label"]}
+            for c in comments
+        ],
+        "todos": todos,
+        "recent_activity": [dict(r) for r in recent],
+        "suggested_next_step": next_step,
+    }
+
+
+def find_asset(
+    *,
+    asset_id: str | None = None,
+    series_id: str | None = None,
+    episode_ref: str | None = None,
+    logical_path: str | None = None,
+    version: int | None = None,
+) -> dict[str, Any]:
+    """Locate one asset by id, or by (episode | series) + logical_path (+ optional version; default = current)."""
+    with db_tx() as conn:
+        if asset_id:
+            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        else:
+            if not logical_path:
+                raise HTTPException(status_code=400, detail="需要 asset_id，或 logical_path 加 episode_id / series_id")
+            lp = normalize_logical_path(logical_path)
+            ver_sql = "version = ?" if version else "is_active = 1"
+            if episode_ref:
+                ep = resolve_episode_row(conn, episode_ref, series_id)
+                args: list[Any] = [ep["id"], lp] + ([int(version)] if version else [])
+                row = conn.execute(
+                    f"SELECT * FROM assets WHERE episode_id = ? AND logical_path = ? AND {ver_sql} ORDER BY version DESC LIMIT 1",
+                    args,
+                ).fetchone()
+            elif series_id:
+                args = [series_id, lp] + ([int(version)] if version else [])
+                row = conn.execute(
+                    f"SELECT * FROM assets WHERE scope = 'series' AND series_id = ? AND episode_id IS NULL"
+                    f" AND logical_path = ? AND {ver_sql} ORDER BY version DESC LIMIT 1",
+                    args,
+                ).fetchone()
+            else:
+                raise HTTPException(status_code=400, detail="需要 episode_id 或 series_id")
+        if not row:
+            raise HTTPException(status_code=404, detail="资产不存在")
+        return serialize_asset(row)

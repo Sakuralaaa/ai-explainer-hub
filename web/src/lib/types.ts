@@ -4,18 +4,6 @@ export interface StageMeta {
   checkpoint: number | null;
 }
 
-export interface HubStats {
-  series_count: number;
-  episode_count: number;
-  waiting_review_count: number;
-  published_count: number;
-  active_assets: number;
-  total_versions: number;
-  logical_bytes: number;
-  unique_bytes: number;
-  saved_bytes: number;
-}
-
 export interface Series {
   id: string;
   name: string;
@@ -31,16 +19,12 @@ export interface Series {
   assets?: Asset[];
 }
 
-export type CheckpointStatus =
-  | "working"
-  | "waiting_review"
-  | "approved"
-  | "changes_requested"
-  | "published";
+export type CheckpointStatus = "working" | "waiting_review" | "approved" | "changes_requested" | "published";
 
 export interface Episode {
   id: string;
   series_id: string;
+  series_name?: string;
   slug: string;
   episode_no: number;
   title: string;
@@ -50,7 +34,7 @@ export interface Episode {
   checkpoint_no: number | null;
   checkpoint_note: string;
   handoff_md: string;
-  doc_keys: string[];
+  doc_keys?: string[] | null;
   docs?: Record<string, string>;
   locked_by: string | null;
   locked_at: string | null;
@@ -59,9 +43,13 @@ export interface Episode {
   updated_at: string;
   asset_count?: number;
   rejected_asset_count?: number;
+  open_comment_count?: number;
+  cover_id?: string | null;
   cover_url?: string | null;
   has_final_video?: boolean;
   final_video_url?: string | null;
+  video_kind?: "final" | "sample" | "render" | null;
+  duration_sec?: number | null;
   assets?: Asset[];
 }
 
@@ -95,7 +83,22 @@ export interface ActivityLog {
   actor: string;
   action: string;
   summary: string;
-  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface Comment {
+  id: string;
+  episode_id: string;
+  video_asset_id: string | null;
+  video_label: string;
+  t_seconds: number;
+  timecode: string;
+  text: string;
+  status: "open" | "resolved";
+  author: string;
+  resolve_note: string;
+  resolved_by: string | null;
+  resolved_at: string | null;
   created_at: string;
 }
 
@@ -108,8 +111,17 @@ export interface ApiToken {
   revoked_at: string | null;
 }
 
-export interface ToastItem {
-  id: string;
-  kind: "success" | "error" | "info";
-  message: string;
+export interface Changes {
+  rev: number;
+  changed: boolean;
+  full?: boolean;
+  episode_ids: string[];
+  series_ids: string[];
+}
+
+/** All versions of one file, newest first, with the one currently in use. */
+export interface AssetGroup {
+  key: string;
+  active: Asset;
+  versions: Asset[];
 }

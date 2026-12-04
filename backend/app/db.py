@@ -102,14 +102,63 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return iso_z(datetime.now(timezone.utc))
+
+
+def iso_z(dt: datetime) -> str:
+    """UTC timestamp as 2026-01-02T03:04:05Z (explicit format, independent of isoformat quirks)."""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso_z(raw: str) -> datetime:
+    return datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+
+
+# Additive migrations, applied in order. PRAGMA user_version records the last one applied.
+# Never edit an existing step; append a new one instead. Old databases (user_version = 0)
+# get every step; all statements are idempotent so re-running is harmless.
+MIGRATIONS: list[str] = [
+    # 1: timecode comments on episodes (owner leaves notes while watching; agents treat open ones as rework todos)
+    """
+    CREATE TABLE IF NOT EXISTS comments (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        video_asset_id TEXT,
+        video_label TEXT NOT NULL DEFAULT '',
+        t_seconds REAL NOT NULL DEFAULT 0,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'resolved')),
+        author TEXT NOT NULL DEFAULT 'owner',
+        resolve_note TEXT NOT NULL DEFAULT '',
+        resolved_by TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_comments_episode ON comments(episode_id, status, t_seconds);
+    """,
+    # 2: indexes for the list / detail / dedupe hot paths
+    """
+    CREATE INDEX IF NOT EXISTS idx_assets_episode_active_path ON assets(episode_id, is_active, logical_path);
+    CREATE INDEX IF NOT EXISTS idx_assets_sha ON assets(sha256);
+    CREATE INDEX IF NOT EXISTS idx_episodes_series_no ON episodes(series_id, episode_no DESC);
+    CREATE INDEX IF NOT EXISTS idx_episodes_updated ON episodes(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_episodes_status ON episodes(checkpoint_status);
+    """,
+]
 
 
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_settings().db_path
     conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    # journal_mode=WAL is persistent (set once in SCHEMA_SQL); these are per-connection.
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
+    conn.execute("PRAGMA temp_store = MEMORY;")
+    conn.execute("PRAGMA cache_size = -8000;")  # ~8 MB page cache per connection
     return conn
 
 
@@ -117,9 +166,39 @@ def init_db() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA_SQL)
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        for idx, step in enumerate(MIGRATIONS, start=1):
+            if idx <= current:
+                continue
+            conn.executescript(step)
+            conn.execute(f"PRAGMA user_version = {idx}")
         conn.commit()
+        if current < 2:
+            _backfill_video_durations(conn)
+        conn.execute("PRAGMA optimize;")
     finally:
         conn.close()
+
+
+def _backfill_video_durations(conn: sqlite3.Connection) -> None:
+    """One-off: read mp4 durations for existing videos so the cover wall can show them."""
+    from .storage import blob_path, probe_mp4_duration
+
+    rows = conn.execute(
+        "SELECT id, sha256, meta_json FROM assets WHERE mime_type LIKE 'video/%'"
+    ).fetchall()
+    for r in rows:
+        meta = parse_json_col(r["meta_json"], {})
+        if meta.get("duration_sec"):
+            continue
+        try:
+            dur = probe_mp4_duration(blob_path(r["sha256"]))
+        except (OSError, ValueError):
+            dur = None
+        if dur:
+            meta["duration_sec"] = dur
+            conn.execute("UPDATE assets SET meta_json = ? WHERE id = ?", (json.dumps(meta, ensure_ascii=False), r["id"]))
+    conn.commit()
 
 
 @contextmanager

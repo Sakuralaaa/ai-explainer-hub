@@ -140,14 +140,17 @@ def authenticate_request(request: Request) -> AuthPrincipal | None:
             t_hash = hash_token(raw_token)
             with db_tx() as conn:
                 row = conn.execute(
-                    "SELECT id, name FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+                    "SELECT id, name, last_used_at FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL",
                     (t_hash,),
                 ).fetchone()
                 if row:
-                    conn.execute(
-                        "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
-                        (now_iso(), row["id"]),
-                    )
+                    # Only write last_used_at every few minutes: a write per request would serialize agents on the DB lock.
+                    now_s = now_iso()
+                    if not row["last_used_at"] or row["last_used_at"][:15] != now_s[:15]:
+                        conn.execute(
+                            "UPDATE api_tokens SET last_used_at = ? WHERE id = ?",
+                            (now_s, row["id"]),
+                        )
                     actor = request.headers.get("x-agent-name", "").strip() or f"agent:{row['name']}"
                     return AuthPrincipal(actor=actor, kind="api_token", token_id=row["id"])
             return None

@@ -12,6 +12,9 @@
   python3 explainer_hub.py push-series --series ai-dabaihua --dir ./series-root
   python3 explainer_hub.py pull --series ai-dabaihua --episode ep01-llm-vs-agent --dir ./ep01 --claim
   python3 explainer_hub.py push --dir ./ep01 --stage 4 --checkpoint 4 --status waiting_review --release --handoff "镜头图已齐，请审片"
+  python3 explainer_hub.py resume --episode ep01-llm-vs-agent          # 接手前看进度、待办和下一步
+  python3 explainer_hub.py comments --episode ep01-llm-vs-agent        # 主人在成片上留的时间点意见
+  python3 explainer_hub.py resolve-comment <留言ID> --note "已重新对齐字幕"
 """
 from __future__ import annotations
 
@@ -167,19 +170,56 @@ class HubClient:
                 f"Content-Type: {mime}\r\n\r\n"
             ).encode("utf-8")
         )
-        chunks.append(file_path.read_bytes())
-        chunks.append(f"\r\n--{boundary}--\r\n".encode("utf-8"))
-        payload = b"".join(chunks)
+        body = _MultipartBody(b"".join(chunks), file_path, f"\r\n--{boundary}--\r\n".encode("utf-8"))
 
         url = f"{self.base_url}/api/assets/upload"
-        headers = self._headers({"Content-Type": f"multipart/form-data; boundary={boundary}"})
-        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        headers = self._headers(
+            {"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(body.length)}
+        )
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=300) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")
             raise SystemExit(f"Upload failed HTTP {e.code} ({logical_path}): {detail}") from None
+
+
+class _MultipartBody:
+    """File-like multipart body that streams the file from disk instead of loading it into memory."""
+
+    def __init__(self, head: bytes, file_path: Path, tail: bytes) -> None:
+        self._parts = [head, file_path, tail]
+        self._idx = 0
+        self._fh = None
+        self.length = len(head) + file_path.stat().st_size + len(tail)
+        self._buf = b""
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            n = 1 << 62
+        out = bytearray()
+        while len(out) < n and self._idx < len(self._parts):
+            part = self._parts[self._idx]
+            if isinstance(part, bytes):
+                if not self._buf and part:
+                    self._buf = part
+                    self._parts[self._idx] = b""
+                take = self._buf[: n - len(out)]
+                self._buf = self._buf[len(take):]
+                out += take
+                if not self._buf:
+                    self._idx += 1
+            else:
+                if self._fh is None:
+                    self._fh = part.open("rb")
+                chunk = self._fh.read(min(n - len(out), 1024 * 1024))
+                if chunk:
+                    out += chunk
+                else:
+                    self._fh.close()
+                    self._idx += 1
+        return bytes(out)
 
 
 def extract_shot_meta_map(ep_dir: Path) -> dict[str, dict[str, Any]]:
@@ -550,6 +590,46 @@ def cmd_upload(client: HubClient, args: argparse.Namespace) -> None:
     print(f"已上传 {res['logical_path']} -> v{res['version']} ({res['id']}){tag}")
 
 
+def cmd_resume(client: HubClient, args: argparse.Namespace) -> None:
+    q = f"?{urllib.parse.urlencode({'series_id': args.series})}" if args.series else ""
+    r = client.request_json("GET", f"/api/episodes/{urllib.parse.quote(args.episode)}/resume{q}")
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    print(f"《{r['title']}》第 {r['episode_no']} 期 · {r['episode_id']}")
+    print(f"阶段 {r['stage']}：{r['stage_name']} · {r['checkpoint_status_label']}")
+    if r.get("locked_by"):
+        print(f"占用中：{r['locked_by']}（到 {r['lock_expires_at']}）")
+    if r.get("checkpoint_note"):
+        print(f"审片意见：{r['checkpoint_note']}")
+    if r.get("handoff_md"):
+        print("\n--- 交接说明 ---\n" + r["handoff_md"].strip())
+    if r.get("todos"):
+        print("\n--- 待办 ---")
+        for t in r["todos"]:
+            print(f"- {t}")
+    print(f"\n下一步：{r['suggested_next_step']}")
+
+
+def cmd_comments(client: HubClient, args: argparse.Namespace) -> None:
+    status = "all" if args.all else "open"
+    r = client.request_json("GET", f"/api/episodes/{urllib.parse.quote(args.episode)}/comments?status={status}")
+    items = r.get("comments", [])
+    if not items:
+        print("没有" + ("" if args.all else "未处理的") + "留言")
+    for c in items:
+        mark = "✓" if c["status"] == "resolved" else "•"
+        print(f"{mark} [{c['timecode']}] {c['text']}  ({c['id']})")
+
+
+def cmd_resolve_comment(client: HubClient, args: argparse.Namespace) -> None:
+    body: dict[str, Any] = {"status": "open" if args.reopen else "resolved"}
+    if args.note:
+        body["resolve_note"] = args.note
+    c = client.request_json("PATCH", f"/api/comments/{urllib.parse.quote(args.comment_id)}", body)
+    print(f"[{c['timecode']}] {c['text']} -> {'已处理' if c['status'] == 'resolved' else '重新打开'}")
+
+
 def main() -> None:
     load_dotenv(Path.cwd())
     ap = argparse.ArgumentParser(description="AI Explainer Hub 同步 CLI")
@@ -610,6 +690,20 @@ def main() -> None:
     p_up.add_argument("--prompt", default="")
     p_up.add_argument("--meta", default="")
 
+    p_rs = sub.add_parser("resume", help="接手前查看某一期的进度、待办和建议的下一步")
+    p_rs.add_argument("--episode", required=True)
+    p_rs.add_argument("--series")
+    p_rs.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_cm = sub.add_parser("comments", help="列出主人在成片上留的时间点意见（默认只看未处理）")
+    p_cm.add_argument("--episode", required=True)
+    p_cm.add_argument("--all", action="store_true")
+
+    p_rc = sub.add_parser("resolve-comment", help="把一条时间点留言标为已处理")
+    p_rc.add_argument("comment_id")
+    p_rc.add_argument("--note", default="", help="怎么改的，一句话")
+    p_rc.add_argument("--reopen", action="store_true")
+
     args = ap.parse_args()
     client = HubClient(args.url, args.token, args.agent)
 
@@ -625,6 +719,12 @@ def main() -> None:
         cmd_push(client, args)
     elif args.cmd == "upload":
         cmd_upload(client, args)
+    elif args.cmd == "resume":
+        cmd_resume(client, args)
+    elif args.cmd == "comments":
+        cmd_comments(client, args)
+    elif args.cmd == "resolve-comment":
+        cmd_resolve_comment(client, args)
 
 
 if __name__ == "__main__":

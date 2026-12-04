@@ -10,9 +10,9 @@
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #94a3b8;
-  --accent: #f95f36;
-  --accent-hover: #e54d25;
-  --accent-soft: rgba(249, 95, 54, 0.1);
+  --accent: #e8590c;
+  --accent-hover: #d9480f;
+  --accent-soft: rgba(232, 89, 12, 0.1);
   --checker-a: #f3f4f6;
   --checker-b: #e5e7eb;
   --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 1px rgba(15, 23, 42, 0.02);
@@ -55,40 +55,6 @@ body {
   transition: background-color 180ms ease, color 180ms ease;
 }
 
-.studio-surface {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
-}
-
-.studio-elevated {
-  background-color: var(--bg-elevated);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-md);
-}
-
-.studio-subtle {
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border);
-}
-
-.studio-input {
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  transition: border-color 140ms ease, box-shadow 140ms ease;
-}
-
-.studio-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.studio-input::placeholder {
-  color: var(--text-muted);
-}
-
 .checkerboard {
   background-color: var(--checker-a);
   background-image:
@@ -114,4 +80,14 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
+}
+
+/* Off-screen tiles skip layout/paint: cheap virtualization for long grids. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
 }

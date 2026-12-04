@@ -1,19 +1,133 @@
 from __future__ import annotations
 
+import base64
 import json
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 
 from .auth import AuthPrincipal, require_auth
 from . import service
+from .config import get_settings
+from .signing import sign
+from .storage import blob_path, guess_mime, store_bytes
+
+INLINE_MAX_BYTES = 4 * 1024 * 1024  # base64 in/out cap; bigger files go through signed links
+UPLOAD_LINK_TTL = 30 * 60
+DOWNLOAD_LINK_TTL = 60 * 60
 
 router = APIRouter()
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "hub_resume",
+        "description": "接着做某一期之前先调这个：一次返回当前阶段、确认点状态、交接说明、被打回的镜头（含意见）、成片上未处理的时间点留言、待办清单 todos 和一句建议的下一步。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string", "description": "分集 ID 或 slug"},
+                "series_id": {"type": "string"},
+            },
+            "required": ["episode_id"],
+        },
+    },
+    {
+        "name": "hub_upload_file",
+        "description": (
+            "上传一个文件到资产库（同一路径再次上传会自动成为新版本，旧版本保留）。"
+            "小文件（≤4MB）可直接传 content_base64；大文件不传内容，会返回一个 30 分钟有效的 upload_url，"
+            "用 `curl -T 本地文件 \"upload_url\"`（HTTP PUT 原始内容，无需请求头）上传即可。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {"type": "string", "enum": ["episode", "series"], "default": "episode"},
+                "series_id": {"type": "string"},
+                "episode_id": {"type": "string", "description": "scope=episode 时必填"},
+                "logical_path": {"type": "string", "description": "如 public/assets/shots/s01.png、out/final.mp4"},
+                "content_base64": {"type": "string", "description": "可选：文件内容 base64（≤4MB）"},
+                "category": {"type": "string"},
+                "shot_id": {"type": "string"},
+                "meta": {"type": "object", "description": "可选元数据，如 prompt"},
+            },
+            "required": ["series_id", "logical_path"],
+        },
+    },
+    {
+        "name": "hub_download_file",
+        "description": (
+            "下载资产库里的文件。用 asset_id，或 episode_id/series_id + logical_path（默认当前版本，可指定 version）。"
+            "默认返回 1 小时有效的 download_url（`curl -o 文件名 \"download_url\"`）；mode=base64 时直接返回内容（≤4MB）。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "asset_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "episode_id": {"type": "string"},
+                "logical_path": {"type": "string"},
+                "version": {"type": "integer"},
+                "mode": {"type": "string", "enum": ["url", "base64"], "default": "url"},
+            },
+        },
+    },
+    {
+        "name": "hub_list_comments",
+        "description": "列出主人看片时在某个时间点留下的意见。默认只看未处理的（open），这些就是返工待办。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "status": {"type": "string", "enum": ["open", "resolved", "all"], "default": "open"},
+            },
+            "required": ["episode_id"],
+        },
+    },
+    {
+        "name": "hub_resolve_comment",
+        "description": "把一条时间点留言标记为已处理，并写一句怎么改的（resolve_note）。reopen=true 可重新打开。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "comment_id": {"type": "string"},
+                "resolve_note": {"type": "string"},
+                "reopen": {"type": "boolean", "default": False},
+            },
+            "required": ["comment_id"],
+        },
+    },
+    {
+        "name": "hub_add_comment",
+        "description": "在成片某个时间点添加一条留言（秒）。一般由主人在网页上留，Agent 也可以用来标记自查发现的问题。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "t_seconds": {"type": "number"},
+                "text": {"type": "string"},
+            },
+            "required": ["episode_id", "t_seconds", "text"],
+        },
+    },
+    {
+        "name": "hub_get_docs",
+        "description": "只读取某一期指定的文稿正文（如 script.md、shots.json、publish/bilibili.md），比 hub_get_episode 省流量。不传 keys 则返回全部文稿。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "keys": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["episode_id"],
+        },
+    },
     {
         "name": "hub_list_series",
         "description": "列出云端所有科普视频系列（含分集数、待审核数、共享资产数）。",
@@ -176,7 +290,120 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def _dispatch_tool(name: str, args: dict[str, Any], actor: str) -> Any:
+def _base_url(request: Request) -> str:
+    return get_settings().public_url or str(request.base_url).rstrip("/")
+
+
+def _upload_file(args: dict[str, Any], actor: str, request: Request) -> Any:
+    scope = args.get("scope") or ("episode" if args.get("episode_id") else "series")
+    series_id = args["series_id"]
+    logical_path = args["logical_path"]
+    content = args.get("content_base64")
+    if content:
+        try:
+            data = base64.b64decode(content, validate=False)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="content_base64 不是合法的 base64")
+        if len(data) > INLINE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="内容超过 4MB，请不传 content_base64，改用返回的 upload_url 上传")
+        sha256, size_bytes = store_bytes(data, max_bytes=get_settings().max_upload_mb * 1024 * 1024)
+        return service.record_uploaded_asset(
+            scope=scope,
+            series_id=series_id,
+            episode_ref=args.get("episode_id"),
+            logical_path=logical_path,
+            sha256=sha256,
+            size_bytes=size_bytes,
+            mime_type=guess_mime(logical_path),
+            category=args.get("category"),
+            shot_id=args.get("shot_id", ""),
+            meta=args.get("meta") or {},
+            actor=actor,
+        )
+    # Validate target first so the agent hears about a typo now, not after a 2 GB upload.
+    if scope == "episode":
+        if not args.get("episode_id"):
+            raise HTTPException(status_code=400, detail="scope=episode 时必须提供 episode_id")
+        ep = service.get_episode_detail(args["episode_id"], series_id=series_id, include_docs=False)
+        episode_id = ep["id"]
+    else:
+        service.get_series_by_id(series_id)
+        episode_id = None
+    token = sign(
+        {
+            "k": "up",
+            "scope": scope,
+            "series_id": series_id,
+            "episode_id": episode_id,
+            "logical_path": logical_path,
+            "category": args.get("category") or "",
+            "shot_id": args.get("shot_id", ""),
+            "meta": args.get("meta") or {},
+            "actor": actor,
+        },
+        UPLOAD_LINK_TTL,
+    )
+    url = f"{_base_url(request)}/api/signed/upload/{quote(token)}"
+    return {
+        "upload_url": url,
+        "method": "PUT",
+        "expires_in_seconds": UPLOAD_LINK_TTL,
+        "max_mb": get_settings().max_upload_mb,
+        "how": f'curl -sS -T ./本地文件 "{url}"',
+        "note": "上传成功会返回新资产的 JSON（含版本号）。",
+    }
+
+
+def _download_file(args: dict[str, Any], request: Request) -> Any:
+    asset = service.find_asset(
+        asset_id=args.get("asset_id"),
+        series_id=args.get("series_id"),
+        episode_ref=args.get("episode_id"),
+        logical_path=args.get("logical_path"),
+        version=args.get("version"),
+    )
+    info = {k: asset[k] for k in ("id", "logical_path", "version", "is_active", "size_bytes", "mime_type", "sha256")}
+    if args.get("mode") == "base64":
+        if asset["size_bytes"] > INLINE_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="文件超过 4MB，请用默认的 url 模式下载")
+        info["content_base64"] = base64.b64encode(blob_path(asset["sha256"]).read_bytes()).decode("ascii")
+        return info
+    token = sign({"k": "down", "asset_id": asset["id"]}, DOWNLOAD_LINK_TTL)
+    url = f"{_base_url(request)}/api/signed/download/{quote(token)}"
+    info.update({"download_url": url, "expires_in_seconds": DOWNLOAD_LINK_TTL, "how": f'curl -sS -o "{info["logical_path"].split("/")[-1]}" "{url}"'})
+    return info
+
+
+def _dispatch_tool(name: str, args: dict[str, Any], actor: str, request: Request) -> Any:
+    if name == "hub_resume":
+        return service.resume_episode(args["episode_id"], series_id=args.get("series_id"))
+    if name == "hub_upload_file":
+        return _upload_file(args, actor, request)
+    if name == "hub_download_file":
+        return _download_file(args, request)
+    if name == "hub_list_comments":
+        return {
+            "comments": service.list_comments(
+                args["episode_id"], status=args.get("status", "open"), series_id=args.get("series_id")
+            )
+        }
+    if name == "hub_resolve_comment":
+        return service.update_comment(
+            args["comment_id"],
+            status="open" if args.get("reopen") else "resolved",
+            resolve_note=args.get("resolve_note"),
+            actor=actor,
+        )
+    if name == "hub_add_comment":
+        return service.add_comment(
+            args["episode_id"],
+            t_seconds=float(args.get("t_seconds", 0)),
+            text=args.get("text", ""),
+            actor=actor,
+            series_id=args.get("series_id"),
+        )
+    if name == "hub_get_docs":
+        return service.get_episode_docs(args["episode_id"], args.get("keys"), series_id=args.get("series_id"))
     if name == "hub_list_series":
         return {"series": service.list_series_all()}
     if name == "hub_get_series":
@@ -261,6 +488,82 @@ def _dispatch_tool(name: str, args: dict[str, Any], actor: str) -> Any:
     raise KeyError(f"Unknown tool: {name}")
 
 
+# ---------- Resources: docs and series config, readable by URI ----------
+
+RESOURCE_TEMPLATES = [
+    {
+        "uriTemplate": "hub://episode/{episode_id}/doc/{doc_key}",
+        "name": "分集文稿",
+        "description": "某一期的文稿正文，doc_key 如 script.md、shots.json、storyboard.md、publish/bilibili.md",
+    },
+    {"uriTemplate": "hub://series/{series_id}/config", "name": "系列配置", "description": "系列 series.json", "mimeType": "application/json"},
+    {"uriTemplate": "hub://series/{series_id}/style", "name": "系列风格说明", "description": "USER_STYLE.md", "mimeType": "text/markdown"},
+    {"uriTemplate": "hub://episode/{episode_id}/resume", "name": "接力摘要", "description": "等同 hub_resume 的结果", "mimeType": "application/json"},
+]
+
+
+def _doc_mime(key: str) -> str:
+    return "application/json" if key.endswith(".json") else "text/markdown" if key.endswith(".md") else "text/plain"
+
+
+def _list_resources() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for s in service.list_series_all():
+        out.append({"uri": f"hub://series/{s['id']}/config", "name": f"{s['name']} · 系列配置", "mimeType": "application/json"})
+        out.append({"uri": f"hub://series/{s['id']}/style", "name": f"{s['name']} · 风格说明", "mimeType": "text/markdown"})
+    # Docs for the most recently touched episodes only; everything else is reachable via the templates.
+    from .db import db_tx
+
+    with db_tx() as conn:
+        rows = conn.execute(
+            """
+            SELECT e.id, e.title, j.key AS doc_key
+            FROM (SELECT id, title, docs_json FROM episodes ORDER BY updated_at DESC LIMIT 20) e,
+                 json_each(e.docs_json) j
+            """
+        ).fetchall()
+    for r in rows:
+        out.append({"uri": f"hub://episode/{r['id']}/doc/{r['doc_key']}", "name": f"{r['title']} · {r['doc_key']}", "mimeType": _doc_mime(r["doc_key"])})
+    return out
+
+
+def _read_resource(uri: str) -> dict[str, Any]:
+    if not uri.startswith("hub://"):
+        raise KeyError(uri)
+    parts = uri[len("hub://"):].split("/")
+    if parts[0] == "series" and len(parts) == 3:
+        s = service.get_series_by_id(parts[1])
+        if parts[2] == "config":
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(s["config"], ensure_ascii=False, indent=2)}
+        if parts[2] == "style":
+            return {"uri": uri, "mimeType": "text/markdown", "text": s["user_style_md"]}
+    if parts[0] == "episode" and len(parts) >= 3:
+        ep_id = parts[1]
+        if parts[2] == "resume":
+            return {"uri": uri, "mimeType": "application/json", "text": json.dumps(service.resume_episode(ep_id), ensure_ascii=False, indent=2)}
+        if parts[2] == "doc" and len(parts) >= 4:
+            key = "/".join(parts[3:])
+            docs = service.get_episode_docs(ep_id, [key])["docs"]
+            if key not in docs:
+                raise HTTPException(status_code=404, detail=f"文稿不存在：{key}")
+            return {"uri": uri, "mimeType": _doc_mime(key), "text": docs[key]}
+    raise KeyError(uri)
+
+
+def _rpc_result(req_id: Any, result: Any) -> JSONResponse:
+    return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def _rpc_error(req_id: Any, code: int, message: str) -> JSONResponse:
+    return JSONResponse({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
+
+
+@router.get("/mcp")
+async def mcp_get() -> Response:
+    # No server-initiated stream; streamable-HTTP clients accept 405 here.
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
 @router.post("/mcp")
 async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(require_auth)) -> JSONResponse:
     try:
@@ -275,8 +578,11 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
     method = payload.get("method", "")
     params = payload.get("params") or {}
 
-    if method == "notifications/initialized":
-        return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}}, status_code=200)
+    if not isinstance(payload, dict):
+        return _rpc_error(None, -32600, "批量请求暂不支持")
+
+    if "id" not in payload or method.startswith("notifications/"):
+        return Response(status_code=202)
 
     if method == "ping":
         return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {}})
@@ -288,8 +594,9 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
                 "id": req_id,
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.1.0"},
+                    "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
+                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.0"},
+                    "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。",
                 },
             }
         )
@@ -297,11 +604,26 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
     if method == "tools/list":
         return JSONResponse({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
 
+    if method == "resources/list":
+        return _rpc_result(req_id, {"resources": _list_resources()})
+
+    if method == "resources/templates/list":
+        return _rpc_result(req_id, {"resourceTemplates": RESOURCE_TEMPLATES})
+
+    if method == "resources/read":
+        uri = params.get("uri", "")
+        try:
+            return _rpc_result(req_id, {"contents": [_read_resource(uri)]})
+        except KeyError:
+            return _rpc_error(req_id, -32002, f"Resource not found: {uri}")
+        except HTTPException as exc:
+            return _rpc_error(req_id, -32002, str(exc.detail))
+
     if method == "tools/call":
         tool_name = params.get("name", "")
         tool_args = params.get("arguments") or {}
         try:
-            result = _dispatch_tool(tool_name, tool_args, principal.actor)
+            result = _dispatch_tool(tool_name, tool_args, principal.actor, request)
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",

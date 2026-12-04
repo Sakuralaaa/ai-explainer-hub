@@ -62,7 +62,7 @@ export function MarkdownViewer({
   if (!content.trim()) {
     return (
       <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-        暂无内容，可切换到「源码编辑」模式编写。
+        还没有内容。
       </div>
     );
   }
@@ -76,7 +76,7 @@ export function MarkdownViewer({
   }
 
   return (
-    <div className="space-y-4 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+    <div className="space-y-4 text-sm leading-relaxed text-[var(--text-secondary)]">
       {sections.map((sec, idx) => {
         const bodyText = sec.lines.join("\n").trim();
         return (
@@ -84,7 +84,7 @@ export function MarkdownViewer({
             key={idx}
             className={
               sec.level >= 2
-                ? "rounded-xl p-4 studio-subtle space-y-2"
+                ? "rounded-xl p-4 bg-[var(--bg-subtle)] space-y-2"
                 : "space-y-2"
             }
           >
@@ -93,14 +93,14 @@ export function MarkdownViewer({
                 {sec.level === 1 ? (
                   <h2 className="text-base font-bold text-[var(--text-primary)]">{sec.heading}</h2>
                 ) : (
-                  <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
+                  <h3 className="text-xs font-bold text-[var(--text-primary)]">
                     {sec.heading}
                   </h3>
                 )}
                 {sectionCopyable && sec.level >= 2 && bodyText && (
                   <button
                     onClick={() => copySection(idx, sec)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium studio-surface hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium bg-[var(--bg-surface)] ring-1 ring-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition cursor-pointer"
                   >
                     {copiedIdx === idx ? (
                       <>

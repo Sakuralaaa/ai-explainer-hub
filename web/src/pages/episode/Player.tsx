@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Film, MessageSquarePlus, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Film, MessageSquarePlus, RotateCcw, Trash2, Upload } from "lucide-react";
 import type { AssetGroup, Comment, Episode } from "../../lib/types";
 import { api, fileUrl, thumbUrl } from "../../lib/api";
 import { displayName, type Chapter } from "../../lib/assets";
@@ -26,6 +26,7 @@ export function Player({
   initialVideo,
   initialT,
   onOpenCover,
+  onUploadFinal,
 }: {
   ep: Episode;
   videos: AssetGroup[];
@@ -36,6 +37,8 @@ export function Player({
   initialVideo?: string | null;
   initialT?: number | null;
   onOpenCover?: () => void;
+  /** Shown on the empty player: lets the owner drop in the finished video themselves. */
+  onUploadFinal?: () => void;
 }) {
   const toast = useToast();
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -169,9 +172,21 @@ export function Player({
           ) : (
             <div className="relative flex aspect-video w-full items-center justify-center">
               {cover && <Thumb id={cover.active.id} alt="封面" width={1280} className="absolute inset-0 h-full w-full opacity-40" />}
-              <div className="relative flex flex-col items-center gap-2 text-white/80">
+              <div className="relative flex flex-col items-center gap-2 px-4 text-center text-white/80">
                 <Film className="h-8 w-8" />
                 <span className="text-sm">成片还没出来</span>
+                {onUploadFinal && (
+                  <>
+                    <span className="text-xs text-white/60">已经做好了？直接把成片传上来就能在这里播放和留言</span>
+                    <button
+                      type="button"
+                      onClick={onUploadFinal}
+                      className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-xl bg-white px-4 text-sm font-medium text-neutral-900 transition hover:bg-white/90 cursor-pointer"
+                    >
+                      <Upload className="h-4 w-4" /> 上传成片
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}

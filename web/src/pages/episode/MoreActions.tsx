@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Copy, Download, Trash2 } from "lucide-react";
+import { ChevronDown, Copy, Download, Pencil, Trash2 } from "lucide-react";
 import type { Episode } from "../../lib/types";
 import { api, exportZipUrl } from "../../lib/api";
 import { copyText } from "../../lib/format";
@@ -7,11 +7,13 @@ import { nudgeLive } from "../../lib/live";
 import { navigate, paths } from "../../lib/router";
 import { useToast } from "../../lib/toast";
 import { Button, buttonClass } from "../../ui/Button";
+import { TypeToConfirmModal } from "../../components/ManageDialogs";
 
 /** Rarely needed actions, folded away by default. */
-export function MoreActions({ ep, onChanged }: { ep: Episode; onChanged: () => void }) {
+export function MoreActions({ ep, onChanged, onEdit }: { ep: Episode; onChanged: () => void; onEdit: () => void }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   async function setStatus(status: "published" | "working") {
     try {
@@ -25,11 +27,10 @@ export function MoreActions({ ep, onChanged }: { ep: Episode; onChanged: () => v
   }
 
   async function remove() {
-    const typed = window.prompt(`删除后素材和记录都会清掉，无法恢复。\n确认删除请输入这一期的期数：${ep.episode_no}`);
-    if (typed?.trim() !== String(ep.episode_no)) return;
     try {
       await api.deleteEpisode(ep.id);
       toast("success", "已删除");
+      nudgeLive();
       navigate(paths.series(ep.series_id), true);
     } catch (e) {
       toast("error", (e as Error).message);
@@ -45,6 +46,9 @@ export function MoreActions({ ep, onChanged }: { ep: Episode; onChanged: () => v
       </button>
       {open && (
         <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" icon={<Pencil className="h-4 w-4" />} onClick={onEdit}>
+            编辑标题、期数和状态
+          </Button>
           <a href={exportZipUrl(ep.id, false)} className={buttonClass("secondary", "sm")}>
             <Download className="h-4 w-4" /> 下载发布包
           </a>
@@ -69,11 +73,22 @@ export function MoreActions({ ep, onChanged }: { ep: Episode; onChanged: () => v
               改回制作中
             </Button>
           )}
-          <Button size="sm" variant="ghost" className="!text-rose-600" icon={<Trash2 className="h-4 w-4" />} onClick={remove}>
+          <Button size="sm" variant="ghost" className="!text-rose-600" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>
             删除这一期
           </Button>
         </div>
       )}
+      <TypeToConfirmModal
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title="删除这一期"
+        expected={String(ep.episode_no)}
+        prompt={`确认删除，请输入期数 ${ep.episode_no}`}
+        confirmLabel="永久删除"
+        onConfirm={remove}
+      >
+        会一并删除第 {ep.episode_no} 期「{ep.title}」的成片、图片、配音、文稿和留言，删除后无法恢复。
+      </TypeToConfirmModal>
     </div>
   );
 }

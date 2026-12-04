@@ -42,8 +42,11 @@ export const api = {
 
   listSeries: () => req<{ series: Series[] }>("/api/series"),
   getSeries: (id: string) => req<Series>(`/api/series/${enc(id)}`),
+  createSeries: (payload: { id: string; name: string; description?: string; user_style_md?: string }) =>
+    req<Series>("/api/series", json("POST", { ...payload, create_only: true })),
   patchSeries: (id: string, payload: Partial<Pick<Series, "name" | "description" | "config" | "user_style_md">>) =>
     req<Series>(`/api/series/${enc(id)}`, json("PATCH", payload)),
+  deleteSeries: (id: string) => req<{ ok: boolean }>(`/api/series/${enc(id)}`, { method: "DELETE" }),
 
   listEpisodes: (seriesId?: string) =>
     req<{ episodes: Episode[] }>(seriesId ? `/api/episodes?series_id=${enc(seriesId)}` : "/api/episodes"),
@@ -53,6 +56,8 @@ export const api = {
     req<{ docs: Record<string, string> }>(
       `/api/episodes/${enc(id)}/docs${keys?.length ? `?keys=${enc(keys.join(","))}` : ""}`
     ),
+  createEpisode: (payload: { series_id: string; slug: string; title: string; episode_no?: number }) =>
+    req<Episode>("/api/episodes", json("POST", payload)),
   patchEpisode: (id: string, payload: Record<string, unknown>) =>
     req<Episode>(`/api/episodes/${enc(id)}`, json("PATCH", payload)),
   deleteEpisode: (id: string) => req<{ ok: boolean }>(`/api/episodes/${enc(id)}`, { method: "DELETE" }),

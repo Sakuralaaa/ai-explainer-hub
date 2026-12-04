@@ -206,11 +206,14 @@ def upsert_series(
     config: dict[str, Any] | None = None,
     user_style_md: str | None = None,
     actor: str = "owner",
+    create_only: bool = False,
 ) -> dict[str, Any]:
     sid = validate_slug(series_id, "series_id")
     ts = now_iso()
     with db_tx() as conn:
         existing = conn.execute("SELECT * FROM series WHERE id = ?", (sid,)).fetchone()
+        if existing and create_only:
+            raise HTTPException(status_code=409, detail="已经有同名的项目了")
         if existing:
             new_name = name.strip() or existing["name"]
             new_short = short_name if short_name != "" else existing["short_name"]
@@ -254,12 +257,62 @@ def upsert_series(
         return serialize_series(row)
 
 
-def delete_series_by_id(series_id: str) -> None:
+def patch_series(series_id: str, patch: dict[str, Any], actor: str = "owner") -> dict[str, Any]:
+    """Partial update. Unlike upsert, an explicit empty string clears description / style."""
+    ts = now_iso()
     with db_tx() as conn:
-        cur = conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
-        if cur.rowcount == 0:
+        row = conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone()
+        if not row:
             raise HTTPException(status_code=404, detail=f"系列不存在：{series_id}")
-        log_activity(conn, series_id, "owner", "series.delete", f"删除了系列 {series_id}")
+        updates: dict[str, Any] = {}
+        if patch.get("name") is not None:
+            name = str(patch["name"]).strip()
+            if not name:
+                raise HTTPException(status_code=400, detail="项目名称不能为空")
+            updates["name"] = name
+        for key in ("short_name", "description", "user_style_md"):
+            if patch.get(key) is not None:
+                updates[key] = str(patch[key]).strip() if key != "user_style_md" else str(patch[key])
+        if patch.get("config") is not None:
+            updates["config_json"] = json.dumps(patch["config"], ensure_ascii=False, indent=2)
+        if updates:
+            updates["updated_at"] = ts
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(f"UPDATE series SET {cols} WHERE id = ?", (*updates.values(), series_id))
+            log_activity(conn, series_id, actor, "series.update", f"更新系列：{updates.get('name', row['name'])}")
+        row = conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone()
+        return serialize_series(row)
+
+
+def _unlink_orphan_blobs(conn: sqlite3.Connection, shas: set[str]) -> list[str]:
+    """Of the given blobs, return those no asset row references any more (caller unlinks after commit)."""
+    return [sha for sha in shas if not conn.execute("SELECT 1 FROM assets WHERE sha256 = ? LIMIT 1", (sha,)).fetchone()]
+
+
+def _remove_blobs(shas: list[str]) -> None:
+    from .storage import blob_path
+
+    for sha in shas:
+        try:
+            blob_path(sha).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def delete_series_by_id(series_id: str, actor: str = "owner") -> dict[str, Any]:
+    """Delete a series with all its episodes, assets and comments (DB cascade) and free unshared files."""
+    with db_tx() as conn:
+        row = conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"系列不存在：{series_id}")
+        shas = {r[0] for r in conn.execute("SELECT DISTINCT sha256 FROM assets WHERE series_id = ?", (series_id,))}
+        ep_cnt = conn.execute("SELECT COUNT(*) FROM episodes WHERE series_id = ?", (series_id,)).fetchone()[0]
+        asset_cnt = conn.execute("SELECT COUNT(*) FROM assets WHERE series_id = ?", (series_id,)).fetchone()[0]
+        conn.execute("DELETE FROM series WHERE id = ?", (series_id,))
+        orphans = _unlink_orphan_blobs(conn, shas)
+        log_activity(conn, series_id, actor, "series.delete", f"删除了系列 {row['name']}（{ep_cnt} 期，{asset_cnt} 个文件）")
+    _remove_blobs(orphans)
+    return {"deleted_episodes": ep_cnt, "deleted_assets": asset_cnt}
 
 
 def resolve_episode_row(conn: sqlite3.Connection, episode_ref: str, series_id: str | None = None) -> sqlite3.Row:
@@ -521,11 +574,16 @@ def update_episode(
         return serialize_episode(new_row, include_docs=True)
 
 
-def delete_episode_by_id(episode_ref: str, series_id: str | None = None) -> None:
+def delete_episode_by_id(episode_ref: str, series_id: str | None = None, actor: str = "owner") -> dict[str, Any]:
     with db_tx() as conn:
         row = resolve_episode_row(conn, episode_ref, series_id)
+        shas = {r[0] for r in conn.execute("SELECT DISTINCT sha256 FROM assets WHERE episode_id = ?", (row["id"],))}
+        asset_cnt = conn.execute("SELECT COUNT(*) FROM assets WHERE episode_id = ?", (row["id"],)).fetchone()[0]
         conn.execute("DELETE FROM episodes WHERE id = ?", (row["id"],))
-        log_activity(conn, row["series_id"], "owner", "episode.delete", f"删除了第 {row['episode_no']} 期：{row['title']}")
+        orphans = _unlink_orphan_blobs(conn, shas)
+        log_activity(conn, row["series_id"], actor, "episode.delete", f"删除了第 {row['episode_no']} 期：{row['title']}")
+    _remove_blobs(orphans)
+    return {"deleted_assets": asset_cnt}
 
 
 def claim_episode(

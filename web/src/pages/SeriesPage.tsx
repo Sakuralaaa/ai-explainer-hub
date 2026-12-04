@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, ChevronDown, Search } from "lucide-react";
+import { ArrowDownUp, ChevronDown, Pencil, Plus, Search } from "lucide-react";
 import type { Episode, Series } from "../lib/types";
 import { api, ApiError } from "../lib/api";
 import { SERIES_GROUPS, SERIES_UPLOAD_TARGETS } from "../lib/assets";
 import { useLive } from "../lib/live";
-import { paths, setQuery } from "../lib/router";
+import { navigate, paths, setQuery } from "../lib/router";
 import { useRoute } from "../lib/router";
 import { nudgeLive } from "../lib/live";
 import { useToast } from "../lib/toast";
@@ -12,9 +12,10 @@ import { AssetBrowser } from "../components/AssetBrowser";
 import { Breadcrumbs } from "../components/Breadcrumbs";
 import { EpisodeCard } from "../components/EpisodeCard";
 import { MarkdownViewer } from "../components/MarkdownViewer";
+import { EpisodeFormModal, ProjectFormModal, TypeToConfirmModal } from "../components/ManageDialogs";
 import { Button } from "../ui/Button";
 import { Card, Empty, Skeleton } from "../ui/Card";
-import { Input, TextArea } from "../ui/Field";
+import { TextArea } from "../ui/Field";
 import { Tabs } from "../ui/Tabs";
 import { FilterPill } from "../ui/Chip";
 
@@ -28,12 +29,10 @@ const STATUS_FILTERS: { id: StatusFilter; label: string; test: (e: Episode) => b
 
 type Tab = "assets" | "episodes" | "style";
 
+/** Raw series config for agents; name / intro / style live in 编辑项目. */
 function Advanced({ series, onSaved }: { series: Series; onSaved: () => void }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [name, setName] = useState(series.name);
-  const [desc, setDesc] = useState(series.description);
-  const [style, setStyle] = useState(series.user_style_md);
   const [config, setConfig] = useState(JSON.stringify(series.config ?? {}, null, 2));
   const [busy, setBusy] = useState(false);
 
@@ -47,7 +46,7 @@ function Advanced({ series, onSaved }: { series: Series; onSaved: () => void }) 
     }
     setBusy(true);
     try {
-      await api.patchSeries(series.id, { name, description: desc, user_style_md: style, config: cfg });
+      await api.patchSeries(series.id, { config: cfg });
       toast("success", "已保存");
       nudgeLive();
       onSaved();
@@ -65,18 +64,6 @@ function Advanced({ series, onSaved }: { series: Series; onSaved: () => void }) 
       </button>
       {open && (
         <Card className="mt-3 space-y-4 p-5">
-          <label className="block space-y-1.5 text-sm">
-            <span className="text-[var(--text-secondary)]">系列名称</span>
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="block space-y-1.5 text-sm">
-            <span className="text-[var(--text-secondary)]">一句话介绍</span>
-            <Input value={desc} onChange={(e) => setDesc(e.target.value)} />
-          </label>
-          <label className="block space-y-1.5 text-sm">
-            <span className="text-[var(--text-secondary)]">风格说明（助手做每一期都会照着这个来）</span>
-            <TextArea rows={8} value={style} onChange={(e) => setStyle(e.target.value)} />
-          </label>
           <label className="block space-y-1.5 text-sm">
             <span className="text-[var(--text-secondary)]">系列配置（给助手读的，一般不用改）</span>
             <TextArea rows={10} value={config} onChange={(e) => setConfig(e.target.value)} className="font-mono text-xs" spellCheck={false} />
@@ -103,6 +90,8 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<StatusFilter>("all");
   const desc = route.query.get("order") === "desc";
+  const [dialog, setDialog] = useState<null | "edit" | "delete" | "newEpisode">(null);
+  const nextNo = useMemo(() => episodes.reduce((m, e) => Math.max(m, e.episode_no), 0) + 1, [episodes]);
 
   const visible = useMemo(() => {
     const f = STATUS_FILTERS.find((x) => x.id === status)!;
@@ -144,8 +133,15 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
     <div className="space-y-6">
       <header className="space-y-2">
         <Breadcrumbs items={[{ label: "项目", href: paths.home() }, { label: series.name }]} />
-        <h1 className="text-xl font-semibold sm:text-2xl">{series.name}</h1>
-        {series.description && <p className="text-sm text-[var(--text-secondary)]">{series.description}</p>}
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 space-y-2">
+            <h1 className="text-xl font-semibold sm:text-2xl">{series.name}</h1>
+            {series.description && <p className="text-sm text-[var(--text-secondary)]">{series.description}</p>}
+          </div>
+          <Button size="sm" className="shrink-0" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setDialog("edit")}>
+            编辑项目
+          </Button>
+        </div>
       </header>
 
       <div className="space-y-5">
@@ -183,6 +179,9 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
                   })}
                 </div>
                 <div className="flex items-center gap-2">
+                  <Button variant="primary" size="sm" className="!h-9 shrink-0 !rounded-full" icon={<Plus className="h-4 w-4" />} onClick={() => setDialog("newEpisode")}>
+                    新建一期
+                  </Button>
                   <button
                     type="button"
                     onClick={() => setQuery({ order: desc ? undefined : "desc" })}
@@ -213,16 +212,69 @@ export default function SeriesPage({ seriesId }: { seriesId: string }) {
               )}
             </div>
           ) : (
-            <Empty>这个项目还没有分集。助手开始做第一期后会出现在这里。</Empty>
+            <Empty
+              action={
+                <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setDialog("newEpisode")}>
+                  新建第 1 期
+                </Button>
+              }
+            >
+              这个项目还没有分集。可以自己新建一期、上传成片，也可以让助手开始做。
+            </Empty>
           ))}
         {tab === "style" && (
-          <Card className="p-5">
+          <Card className="relative p-5">
+            <Button size="sm" variant="ghost" className="absolute right-3 top-3" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setDialog("edit")}>
+              修改
+            </Button>
             {series.user_style_md.trim() ? <MarkdownViewer content={series.user_style_md} /> : <p className="text-sm text-[var(--text-muted)]">还没有写风格说明</p>}
           </Card>
         )}
       </div>
 
       <Advanced key={series.updated_at} series={series} onSaved={load} />
+
+      <ProjectFormModal
+        open={dialog === "edit"}
+        onClose={() => setDialog(null)}
+        series={series}
+        onSaved={() => {
+          setDialog(null);
+          load();
+        }}
+        onDelete={() => setDialog("delete")}
+      />
+      <TypeToConfirmModal
+        open={dialog === "delete"}
+        onClose={() => setDialog(null)}
+        title="删除项目"
+        expected={series.name}
+        prompt={`确认删除，请输入项目名称「${series.name}」`}
+        confirmLabel="永久删除"
+        onConfirm={async () => {
+          try {
+            await api.deleteSeries(series.id);
+            toast("success", "项目已删除");
+            nudgeLive();
+            navigate(paths.home(), true);
+          } catch (e) {
+            toast("error", (e as Error).message);
+          }
+        }}
+      >
+        会一并删除这个项目下的全部 {episodes.length} 期分集，以及所有成片、图片、配音、文稿和留言，删除后无法恢复。
+      </TypeToConfirmModal>
+      <EpisodeFormModal
+        open={dialog === "newEpisode"}
+        onClose={() => setDialog(null)}
+        seriesId={series.id}
+        nextNo={nextNo}
+        takenSlugs={episodes.map((e) => e.slug)}
+        onSaved={(ep) => {
+          setDialog(null);
+          navigate(paths.episode(ep));
+        }}
+      />
     </div>
   );
 }

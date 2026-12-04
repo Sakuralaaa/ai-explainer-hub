@@ -43,7 +43,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Explainer Hub", version="0.3.3", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="AI Explainer Hub", version="0.3.4", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(mcp.router)
 
 
@@ -86,6 +86,8 @@ class SeriesUpsertBody(BaseModel):
     description: str = ""
     config: dict[str, Any] | None = None
     user_style_md: str | None = None
+    # Web "新建项目" sets this so an id clash never silently overwrites an existing project.
+    create_only: bool = False
 
 
 class SeriesPatchBody(BaseModel):
@@ -145,7 +147,7 @@ class BatchReviewBody(BaseModel):
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.3"}
+    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.4"}
 
 
 @app.get("/api/stats")
@@ -239,6 +241,7 @@ def api_create_or_upsert_series(
         config=body.config,
         user_style_md=body.user_style_md,
         actor=principal.actor,
+        create_only=body.create_only,
     )
 
 
@@ -253,22 +256,13 @@ def api_get_series(series_id: str, _: AuthPrincipal = Depends(require_auth)) -> 
 def api_patch_series(
     series_id: str, body: SeriesPatchBody, principal: AuthPrincipal = Depends(require_auth)
 ) -> dict[str, Any]:
-    cur = service.get_series_by_id(series_id)
-    return service.upsert_series(
-        series_id=series_id,
-        name=body.name if body.name is not None else cur["name"],
-        short_name=body.short_name if body.short_name is not None else cur["short_name"],
-        description=body.description if body.description is not None else cur["description"],
-        config=body.config,
-        user_style_md=body.user_style_md,
-        actor=principal.actor,
-    )
+    return service.patch_series(series_id, body.model_dump(exclude_unset=True), actor=principal.actor)
 
 
 @app.delete("/api/series/{series_id}")
-def api_delete_series(series_id: str, _: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
-    service.delete_series_by_id(series_id)
-    return {"ok": True}
+def api_delete_series(series_id: str, principal: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    removed = service.delete_series_by_id(series_id, actor=principal.actor)
+    return {"ok": True, **removed}
 
 
 # ---------- Episodes ----------
@@ -394,10 +388,10 @@ def api_patch_episode(
 
 @app.delete("/api/episodes/{episode_ref}")
 def api_delete_episode(
-    episode_ref: str, series_id: str | None = None, _: AuthPrincipal = Depends(require_auth)
+    episode_ref: str, series_id: str | None = None, principal: AuthPrincipal = Depends(require_auth)
 ) -> dict[str, Any]:
-    service.delete_episode_by_id(episode_ref, series_id=series_id)
-    return {"ok": True}
+    removed = service.delete_episode_by_id(episode_ref, series_id=series_id, actor=principal.actor)
+    return {"ok": True, **removed}
 
 
 @app.post("/api/episodes/{episode_ref}/claim")

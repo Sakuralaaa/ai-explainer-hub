@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, Clapperboard } from "lucide-react";
+import { ChevronRight, Clapperboard, Plus } from "lucide-react";
 import { api } from "../lib/api";
 import { useLive } from "../lib/live";
-import { paths } from "../lib/router";
+import { navigate, paths } from "../lib/router";
 import { timeAgo } from "../lib/format";
 import type { Episode, Series } from "../lib/types";
 import { useToast } from "../lib/toast";
 import { Empty, Skeleton } from "../ui/Card";
 import { Thumb } from "../ui/Thumb";
+import { Button } from "../ui/Button";
+import { ProjectFormModal } from "../components/ManageDialogs";
 
 interface ProjectCardData {
   series: Series;
@@ -53,6 +55,7 @@ export function HomePage() {
   const toast = useToast();
   const [episodes, setEpisodes] = useState<Episode[] | null>(null);
   const [series, setSeries] = useState<Series[] | null>(null);
+  const [creating, setCreating] = useState(false);
 
   async function load() {
     try {
@@ -134,9 +137,24 @@ export function HomePage() {
       )}
 
       <section className="space-y-4">
-        <h1 className="text-lg font-semibold">项目</h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-lg font-semibold">项目</h1>
+          {projects.length > 0 && (
+            <Button variant="primary" size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+              新建项目
+            </Button>
+          )}
+        </div>
         {projects.length === 0 ? (
-          <Empty>还没有项目。助手开始做第一期后会出现在这里。</Empty>
+          <Empty
+            action={
+              <Button variant="primary" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>
+                新建项目
+              </Button>
+            }
+          >
+            还没有项目。可以自己新建一个，也可以让助手开始做第一期。
+          </Empty>
         ) : (
           <div className="grid gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
             {projects.map((p) => (
@@ -145,6 +163,16 @@ export function HomePage() {
           </div>
         )}
       </section>
+
+      <ProjectFormModal
+        open={creating}
+        onClose={() => setCreating(false)}
+        takenIds={series.map((s) => s.id)}
+        onSaved={(s) => {
+          setCreating(false);
+          navigate(paths.series(s.id));
+        }}
+      />
     </div>
   );
 }

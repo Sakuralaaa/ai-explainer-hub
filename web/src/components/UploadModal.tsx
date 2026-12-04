@@ -21,6 +21,8 @@ export function UploadModal({
   episodeId,
   targets,
   onUploaded,
+  defaultTarget,
+  title = "上传素材",
 }: {
   open: boolean;
   onClose: () => void;
@@ -29,6 +31,9 @@ export function UploadModal({
   episodeId?: string;
   targets: UploadTarget[];
   onUploaded: () => void;
+  /** Preferred category for files that fit it (e.g. 最终成片 when opened from the empty player). */
+  defaultTarget?: string;
+  title?: string;
 }) {
   const toast = useToast();
   const [items, setItems] = useState<Item[]>([]);
@@ -38,7 +43,12 @@ export function UploadModal({
 
   function add(files: FileList | null) {
     if (!files) return;
-    const next = Array.from(files).map<Item>((f) => ({ file: f, target: guessTarget(f, targets).id, state: "ready" }));
+    const pref = targets.find((t) => t.id === defaultTarget);
+    const next = Array.from(files).map<Item>((f) => ({
+      file: f,
+      target: pref && (!pref.accept || pref.accept(f)) ? pref.id : guessTarget(f, targets).id,
+      state: "ready",
+    }));
     setItems((xs) => [...xs, ...next]);
   }
 
@@ -90,7 +100,7 @@ export function UploadModal({
     <Modal
       open={open}
       onClose={close}
-      title="上传素材"
+      title={title}
       footer={
         <>
           <Button variant="ghost" onClick={close} disabled={busy}>

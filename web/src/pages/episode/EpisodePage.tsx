@@ -1,14 +1,18 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Pencil } from "lucide-react";
 import type { Comment, Episode, StageMeta } from "../../lib/types";
 import { api, ApiError } from "../../lib/api";
 import { EPISODE_GROUPS, EPISODE_UPLOAD_TARGETS, groupVersions, isShotImage, parseChapters, parseShots } from "../../lib/assets";
 import { baseName, stripExt, timeAgo, naturalCompare } from "../../lib/format";
 import { episodeChip, friendlyActor, VIDEO_NAMES } from "../../lib/labels";
 import { useLive } from "../../lib/live";
-import { paths, setQuery } from "../../lib/router";
+import { navigate, paths, setQuery } from "../../lib/router";
 import { useToast } from "../../lib/toast";
 import { AssetBrowser } from "../../components/AssetBrowser";
 import { Breadcrumbs } from "../../components/Breadcrumbs";
+import { EpisodeFormModal } from "../../components/ManageDialogs";
+import { UploadModal } from "../../components/UploadModal";
+import { IconButton } from "../../ui/Button";
 import { Chip } from "../../ui/Chip";
 import { Empty, Skeleton } from "../../ui/Card";
 import { Tabs } from "../../ui/Tabs";
@@ -43,6 +47,8 @@ export default function EpisodePage({
   const [docs, setDocs] = useState<Record<string, string>>({});
   const [missing, setMissing] = useState(false);
   const [coverOpen, setCoverOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const tabParam = query.get("tab") as Tab | null;
   const tab: Tab = tabParam && TABS.includes(tabParam) ? tabParam : "shots";
 
@@ -136,7 +142,12 @@ export default function EpisodePage({
             { label: `第 ${ep.episode_no} 期` },
           ]}
         />
-        <h1 className="text-xl font-semibold leading-snug sm:text-2xl">{ep.title}</h1>
+        <div className="flex items-start gap-1">
+          <h1 className="min-w-0 text-xl font-semibold leading-snug sm:text-2xl">{ep.title}</h1>
+          <IconButton label="编辑这一期" className="-mt-0.5 shrink-0 text-[var(--text-muted)]" onClick={() => setEditOpen(true)}>
+            <Pencil className="h-4 w-4" />
+          </IconButton>
+        </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[var(--text-muted)]">
           <span>第 {ep.episode_no} 期</span>
           <Chip tone={chip.tone}>{chip.label}</Chip>
@@ -158,6 +169,7 @@ export default function EpisodePage({
         initialVideo={query.get("v")}
         initialT={isFinite(tVal) && tVal > 0 ? tVal : null}
         onOpenCover={() => setCoverOpen(true)}
+        onUploadFinal={() => setUploadOpen(true)}
       />
 
       <ReviewBanner ep={ep} stages={stages} openComments={openComments} rejectedShots={rejected} onDone={load} />
@@ -192,7 +204,31 @@ export default function EpisodePage({
         {tab === "progress" && <ProgressTab ep={ep} stages={stages} onChanged={load} />}
       </div>
 
-      <MoreActions ep={ep} onChanged={load} />
+      <MoreActions ep={ep} onChanged={load} onEdit={() => setEditOpen(true)} />
+
+      <EpisodeFormModal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        seriesId={ep.series_id}
+        episode={ep}
+        onSaved={(saved) => {
+          setEditOpen(false);
+          // slug never changes on edit, so the address stays the same
+          if (saved.slug !== slug) navigate(paths.episode(saved), true);
+          else load();
+        }}
+      />
+      <UploadModal
+        open={uploadOpen}
+        onClose={() => setUploadOpen(false)}
+        title="上传成片"
+        scope="episode"
+        seriesId={ep.series_id}
+        episodeId={ep.id}
+        targets={EPISODE_UPLOAD_TARGETS}
+        defaultTarget="final"
+        onUploaded={load}
+      />
 
       {coverOpen && cover && (
         <Suspense fallback={null}>

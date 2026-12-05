@@ -10,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from .auth import AuthPrincipal, require_auth
-from . import search, service
+from . import publish, search, service
 from .config import get_settings
 from .signing import sign
 from .storage import blob_path, guess_mime, store_bytes
@@ -318,6 +318,76 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "hub_get_publish_kit",
+        "description": (
+            "看某一期的发布包：抖音 / 小红书 / B站 三个平台各自的标题、备选标题、简介、话题、章节、置顶评论，"
+            "每个平台的问题清单 issues（标题超字数、缺封面等）、三种比例封面（16:9 / 4:3 / 3:4）是否齐全，以及已发布记录。"
+            "source=doc 表示已按固定格式写好，legacy 表示还是从老的合并文稿里拆出来的，empty 表示没有。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"episode_id": {"type": "string"}, "series_id": {"type": "string"}},
+            "required": ["episode_id"],
+        },
+    },
+    {
+        "name": "hub_save_publish_kit",
+        "description": (
+            "按平台写发布文案（写进 publish/douyin.md、publish/xiaohongshu.md、publish/bilibili.md 的固定格式，主人在网页上直接复制）。"
+            "只传要改的字段，没传的保留。字数上限：抖音标题 30、小红书标题 20、B站标题 80；简介 抖音/小红书 1000、B站 2000；"
+            "话题建议 抖音 ≤5、其余 ≤10；简介里不要放链接。chapters 每行「00:00 章节名」，只有抖音和 B站用。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "platform": {"type": "string", "enum": ["douyin", "xiaohongshu", "bilibili"]},
+                "title": {"type": "string"},
+                "alt_titles": {"type": "array", "items": {"type": "string"}},
+                "description": {"type": "string"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "不带 # 也行"},
+                "chapters": {"type": "string"},
+                "pinned_comment": {"type": "string"},
+            },
+            "required": ["episode_id", "platform"],
+        },
+    },
+    {
+        "name": "hub_make_covers",
+        "description": (
+            "自动补齐 4:3 和 3:4 封面：4:3 从 16:9 封面居中裁（封面核心内容要放在居中 4:3 安全区）；"
+            "3:4 按 shots.json 里的 cover 配方（background、characters、title、subtitle）重新排版，配方或图缺了就退回临时拼版（auto=stacked）。"
+            "你自己渲染了正式封面就直接用 hub_upload_file 传到 publish/cover-4x3.jpg / publish/cover-3x4.jpg，自动生成不会覆盖它，除非 force=true。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "ratios": {"type": "array", "items": {"type": "string", "enum": ["4:3", "3:4"]}},
+                "force": {"type": "boolean", "default": False},
+            },
+            "required": ["episode_id"],
+        },
+    },
+    {
+        "name": "hub_record_publish",
+        "description": "记一笔已发布：哪个平台、作品链接（可空）、日期（默认今天）。第一次记录会把这一期状态改成已发布。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "series_id": {"type": "string"},
+                "platform": {"type": "string", "enum": ["douyin", "xiaohongshu", "bilibili"]},
+                "url": {"type": "string"},
+                "published_at": {"type": "string", "description": "YYYY-MM-DD"},
+                "note": {"type": "string"},
+            },
+            "required": ["episode_id", "platform"],
+        },
+    },
 ]
 
 
@@ -526,6 +596,25 @@ def _dispatch_tool(name: str, args: dict[str, Any], actor: str, request: Request
                 limit=int(args.get("limit", 30)),
             )
         }
+    if name == "hub_get_publish_kit":
+        return publish.overview(args["episode_id"], series_id=args.get("series_id"))
+    if name == "hub_save_publish_kit":
+        fields = {k: args[k] for k in ("title", "alt_titles", "description", "tags", "chapters", "pinned_comment") if k in args}
+        return publish.save_kit(args["episode_id"], args["platform"], fields, series_id=args.get("series_id"), actor=actor)
+    if name == "hub_make_covers":
+        return publish.generate_covers(
+            args["episode_id"], args.get("ratios"), force=bool(args.get("force")), series_id=args.get("series_id"), actor=actor
+        )
+    if name == "hub_record_publish":
+        return publish.add_record(
+            args["episode_id"],
+            args["platform"],
+            url=args.get("url", ""),
+            published_at=args.get("published_at"),
+            note=args.get("note", ""),
+            series_id=args.get("series_id"),
+            actor=actor,
+        )
     raise KeyError(f"Unknown tool: {name}")
 
 
@@ -535,7 +624,7 @@ RESOURCE_TEMPLATES = [
     {
         "uriTemplate": "hub://episode/{episode_id}/doc/{doc_key}",
         "name": "分集文稿",
-        "description": "某一期的文稿正文，doc_key 如 script.md、shots.json、storyboard.md、publish/bilibili.md",
+        "description": "某一期的文稿正文，doc_key 如 script.md、shots.json、storyboard.md、publish/douyin.md、publish/xiaohongshu.md、publish/bilibili.md",
     },
     {"uriTemplate": "hub://series/{series_id}/config", "name": "系列配置", "description": "系列 series.json", "mimeType": "application/json"},
     {"uriTemplate": "hub://series/{series_id}/style", "name": "系列风格说明", "description": "USER_STYLE.md", "mimeType": "text/markdown"},
@@ -636,8 +725,8 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
-                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.5"},
-                    "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。需要联网查证事实时用 hub_web_search。",
+                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.6"},
+                    "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。需要联网查证事实时用 hub_web_search。成片做完后用 hub_get_publish_kit 看发布包还缺什么，按平台用 hub_save_publish_kit 写文案、hub_make_covers 补封面。",
                 },
             }
         )

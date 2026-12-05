@@ -1,13 +1,15 @@
 import { Film, MessageSquare } from "lucide-react";
 import type { Episode } from "../lib/types";
-import { episodeChip } from "../lib/labels";
+import { PLATFORM_NAMES, episodeChip } from "../lib/labels";
 import { formatClock } from "../lib/format";
 import { paths } from "../lib/router";
 import { Chip } from "../ui/Chip";
 import { Thumb } from "../ui/Thumb";
 
 export function EpisodeCard({ ep, showSeries = true }: { ep: Episode; showSeries?: boolean }) {
-  const chip = episodeChip(ep);
+  const base = episodeChip(ep);
+  const posted = (ep.published_platforms || []).map((p) => PLATFORM_NAMES[p] || p);
+  const chip = posted.length ? { tone: "blue" as const, label: `已发 ${posted.join("·")}` } : base;
   return (
     <a href={paths.episode(ep)} className="group block cv-auto focus-visible:outline-none">
       <div className="relative aspect-video overflow-hidden rounded-xl bg-[var(--bg-subtle)] ring-1 ring-[var(--border)] transition group-hover:ring-[var(--border-strong)] group-focus-visible:ring-2 group-focus-visible:ring-[var(--accent)]">

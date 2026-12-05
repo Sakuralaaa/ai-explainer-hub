@@ -55,7 +55,12 @@ hub.yourdomain.com {
   - **项目页**：默认是这个项目的分集封面墙，按期数排（可切成最新在前），能按状态筛选、搜标题；另有「系列素材」（风格锚点、角色设定、角色姿势、背景音乐等）和「风格说明」两个页签，最下面「高级设置」可改名称、简介、风格说明和系列配置。
 - **每一期**：最上面是播放器（默认最终成片，可切样片或历史版本），右边是封面、章节、你的留言。
   - 看到问题点「在这里留言」，会记下当前时间点。留言在进度条上显示为小圆点，点一下跳过去。没处理的留言会自动变成助手的返工待办。
-  - 下面四个页签：**镜头**（逐张通过/打回，大图里可用 J/K 翻页、A 通过、R 写原因打回）、**素材**（这一期所有文件，按类型/状态筛选，可预览、听、看、下载、切换版本）、**文稿**、**进度**（做到哪一步、谁在做、交接说明、最近动态）。
+  - 下面五个页签：**镜头**（逐张通过/打回，大图里可用 J/K 翻页、A 通过、R 写原因打回）、**素材**（这一期所有文件，按类型/状态筛选，可预览、听、看、下载、切换版本）、**发布**（见下）、**文稿**、**进度**（做到哪一步、谁在做、交接说明、最近动态）。
+  - **发布**页签：发视频时照着填就行。
+    - **封面**：横版 16:9（B站）、横版 4:3（抖音横封面）、竖版 3:4（抖音竖封面、小红书）三张并排，各自下载。缺的点「一键补齐」：4:3 从横版封面居中裁（封面的标题和人物要放在居中 4:3 区域里）；3:4 按这一期的封面配方（背景、角色、标题、副标题）重新排版，配方缺了才退回临时拼版并提示让助手重做。助手自己做的正式封面不会被覆盖。
+    - **文案**：抖音 / 小红书 / B站 各一份，标题、简介、话题、章节、置顶评论每项都能一键复制，字数实时对着平台上限（抖音标题 30、小红书标题 20、B站标题 80），超了标红；备选标题点一下就换上。改完点保存。
+    - **发布前检查**：标题、简介（不放链接）、话题数量、封面是否齐，外加「AI 生成内容」声明的提醒（自己勾）。
+    - **发布记录**：发完点「记为已发布」，作品链接可以直接粘抖音的整段分享文案。项目页的封面卡片会显示「已发 抖音·B站」，筛选里多了「成片待发布」。
   - 等你确认时，播放器下方会出现「通过，继续 / 需要修改」。
 - 页面每 10 秒检查一次有没有变化，助手上传后不用手动刷新。地址可以直接收藏：`#/` 是项目列表，`#/s/系列ID` 是项目页，`#/s/系列ID/e/分集slug` 是某一期（还会记住页签、时间点）。旧版的 `#/ep/…`、`#/series/…` 链接会自动跳到新地址。
 
@@ -93,6 +98,38 @@ claude mcp add --transport http ai-explainer-hub https://hub.yourdomain.com/mcp 
 3. 干活：用 `hub_download_file` 取素材，用 `hub_upload_file` 传新文件（同一路径再传会自动成为新版本，旧版本保留）。
 4. 每处理完一条留言调 `hub_resolve_comment`（写一句怎么改的）。
 5. `hub_release_episode` 写交接说明，需要你确认时把 `checkpoint_status` 设为 `waiting_review`。
+6. 成片做完后：`hub_get_publish_kit` 看发布包还缺什么（`hub_resume` 的 `publish_todo` 也会列出来），`hub_save_publish_kit` 按平台写文案，`hub_make_covers` 补 4:3 / 3:4 封面（能自己渲染正式竖封面就直接传 `publish/cover-3x4.jpg`）。
+
+### 发布文案的固定格式
+
+每个平台一份文稿：`publish/douyin.md`、`publish/xiaohongshu.md`、`publish/bilibili.md`。用 `hub_save_publish_kit` 写就会自动按这个格式存；直接写文稿也行：
+
+```markdown
+# 抖音发布文案
+
+## 标题
+大模型和Agent到底差在哪？订张火车票就懂了
+
+## 备选标题
+- 别再混为一谈！用“订火车票”讲透大模型和 Agent 的区别
+
+## 简介
+天天听到“大模型”“Agent”“智能体”……（不要放链接）
+
+## 话题
+#AI大白话 #AI科普 #大模型 #AIAgent #智能体
+
+## 章节
+00:00 开场
+00:09 大模型是什么
+
+## 置顶评论
+一句话判断一个产品是不是真 Agent……
+```
+
+小红书的「简介」就是正文，不用写章节。老的一份 `publish/bilibili.md` 里塞了三个平台的写法也能读，网页上保存一次就会拆成三份。
+
+封面文件固定放：`publish/cover.jpg`（16:9）、`publish/cover-4x3.jpg`、`publish/cover-3x4.jpg`。
 
 ### 文件上传/下载（只用 MCP 也能完整干活）
 
@@ -113,6 +150,9 @@ claude mcp add --transport http ai-explainer-hub https://hub.yourdomain.com/mcp 
 | `hub_list_assets` / `hub_activate_asset_version` | 素材清单 / 切回历史版本 |
 | `hub_list_activity` | 动态记录 |
 | `hub_web_search` / `hub_search_models` | 联网搜索、核实事实 / 查看可用的搜索模型（见第五节） |
+| `hub_get_publish_kit` / `hub_save_publish_kit` | 看三平台发布包（文案、问题清单、封面、发布记录）/ 按平台写文案 |
+| `hub_make_covers` | 自动补齐 4:3、3:4 封面 |
+| `hub_record_publish` | 记一笔已发布（平台、链接、日期） |
 
 另外还提供 MCP 资源（`resources/list`、`resources/read`）：
 
@@ -142,6 +182,9 @@ python3 explainer_hub.py push --dir ./ep01 --stage 4 --checkpoint 4 --status wai
   --handoff "镜头图已全部上传，请审核。"
 python3 explainer_hub.py upload --scope episode --series ai-dabaihua --episode ep01-llm-vs-agent \
   --file out/final.mp4 --logical-path out/final.mp4             # 大文件边读边传，不占内存
+python3 explainer_hub.py publish --episode ep01-llm-vs-agent                 # 三平台发布包和缺的东西
+python3 explainer_hub.py publish covers --episode ep01-llm-vs-agent          # 自动补 4:3 / 3:4 封面
+python3 explainer_hub.py publish record --episode ep01-llm-vs-agent --platform douyin --link "抖音分享文案或链接"
 ```
 
 ---

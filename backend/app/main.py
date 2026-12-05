@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import mcp, search, service
+from . import mcp, publish, search, service
 from .auth import (
     AuthPrincipal,
     authenticate_request,
@@ -43,7 +43,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Explainer Hub", version="0.3.5", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="AI Explainer Hub", version="0.3.6", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(mcp.router)
 
 
@@ -147,7 +147,7 @@ class BatchReviewBody(BaseModel):
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.5"}
+    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.6"}
 
 
 @app.get("/api/stats")
@@ -632,10 +632,10 @@ def api_export_episode_zip(
     os.close(fd)
     try:
         with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for doc_key in ("publish/bilibili.md", "qc/report.md", "script.md"):
+            for doc_key in (*publish.PUBLISH_DOCS, "qc/report.md", "script.md"):
                 if ep.get("docs", {}).get(doc_key):
                     zf.writestr(doc_key, ep["docs"][doc_key])
-            wanted = ["publish/cover.jpg", "out/cover.png", "out/subtitles.srt"]
+            wanted = [*publish.PUBLISH_FILES, "out/cover.png", "out/subtitles.srt"]
             if include_video:
                 wanted.append("out/final.mp4")
             for lp in wanted:
@@ -660,6 +660,64 @@ def api_export_episode_zip(
         filename=fname,
         background=BackgroundTask(lambda: Path(tmp_name).unlink(missing_ok=True)),
     )
+
+
+class PublishKitBody(BaseModel):
+    title: str | None = None
+    alt_titles: list[str] | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    chapters: str | None = None
+    pinned_comment: str | None = None
+
+
+class CoverGenBody(BaseModel):
+    ratios: list[str] | None = None
+    force: bool = False
+
+
+class PublishRecordBody(BaseModel):
+    platform: str
+    url: str = ""
+    published_at: str | None = None
+    note: str = ""
+
+
+@app.get("/api/episodes/{episode_ref}/publish")
+def api_publish_overview(episode_ref: str, series_id: str | None = None, _: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    return publish.overview(episode_ref, series_id=series_id)
+
+
+@app.put("/api/episodes/{episode_ref}/publish/{platform}")
+def api_publish_save(
+    episode_ref: str,
+    platform: str,
+    body: PublishKitBody,
+    series_id: str | None = None,
+    principal: AuthPrincipal = Depends(require_auth),
+) -> dict[str, Any]:
+    return publish.save_kit(episode_ref, platform, body.model_dump(exclude_unset=True), series_id=series_id, actor=principal.actor)
+
+
+@app.post("/api/episodes/{episode_ref}/publish-covers")
+def api_publish_covers(
+    episode_ref: str, body: CoverGenBody, series_id: str | None = None, principal: AuthPrincipal = Depends(require_auth)
+) -> dict[str, Any]:
+    return publish.generate_covers(episode_ref, body.ratios, force=body.force, series_id=series_id, actor=principal.actor)
+
+
+@app.post("/api/episodes/{episode_ref}/publish-records")
+def api_publish_record(
+    episode_ref: str, body: PublishRecordBody, series_id: str | None = None, principal: AuthPrincipal = Depends(require_auth)
+) -> dict[str, Any]:
+    return publish.add_record(
+        episode_ref, body.platform, url=body.url, published_at=body.published_at, note=body.note, series_id=series_id, actor=principal.actor
+    )
+
+
+@app.delete("/api/publish-records/{record_id}")
+def api_publish_record_delete(record_id: str, principal: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    return publish.delete_record(record_id, actor=principal.actor)
 
 
 @app.get("/files/{asset_id}")

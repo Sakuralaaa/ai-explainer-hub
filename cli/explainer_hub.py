@@ -44,6 +44,8 @@ DOC_FILES = [
     "src/data/timeline.json",
     "qc/report.md",
     "publish/bilibili.md",
+    "publish/douyin.md",
+    "publish/xiaohongshu.md",
 ]
 
 BINARY_EXTS = {
@@ -611,6 +613,10 @@ def cmd_resume(client: HubClient, args: argparse.Namespace) -> None:
         print("\n--- 待办 ---")
         for t in r["todos"]:
             print(f"- {t}")
+    if r.get("publish_todo"):
+        print("\n--- 发布包还差 ---")
+        for t in r["publish_todo"]:
+            print(f"- {t}")
     print(f"\n下一步：{r['suggested_next_step']}")
 
 
@@ -686,6 +692,53 @@ def cmd_search_models(client: HubClient, args: argparse.Namespace) -> None:
         flag = "★" if m.get("recommended") else " "
         sel = "  ← 当前选用" if m["id"] == r.get("selected") else ""
         print(f"{flag} {m['id']}{sel}")
+
+
+def cmd_publish(client: HubClient, args: argparse.Namespace) -> None:
+    ep = urllib.parse.quote(args.episode)
+    q = f"?{urllib.parse.urlencode({'series_id': args.series})}" if args.series else ""
+    if args.action == "covers":
+        body: dict[str, Any] = {"force": args.force}
+        if args.ratio:
+            body["ratios"] = args.ratio
+        r = client.request_json("POST", f"/api/episodes/{ep}/publish-covers{q}", body)
+        names = {"crop": "居中裁切", "layout": "按封面配方排版", "stacked": "临时拼版"}
+        for g in r["generated"]:
+            print(f"✓ {g['ratio']} 封面：{names.get(g['auto'], g['auto'])}")
+        for sk in r["skipped"]:
+            print(f"- {sk['ratio']} 跳过：{sk['reason']}")
+        return
+    if args.action == "record":
+        if not args.platform:
+            sys.exit("记录发布要给 --platform（douyin / xiaohongshu / bilibili）")
+        client.request_json(
+            "POST", f"/api/episodes/{ep}/publish-records{q}", {"platform": args.platform, "url": args.link or "", "published_at": args.date}
+        )
+        print("已记录")
+        return
+    r = client.request_json("GET", f"/api/episodes/{ep}/publish{q}")
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    print(f"《{r['title']}》发布包")
+    print("封面：" + "  ".join(f"{c['ratio']} {'✓' if c['asset'] else '✗'}" for c in r["covers"]))
+    for p in r["platforms"]:
+        if args.platform and p["id"] != args.platform:
+            continue
+        k = p["kit"]
+        src = {"doc": "", "legacy": "（从老文稿拆出）", "empty": "（空）"}[p["source"]]
+        print(f"\n== {p['name']}{src} ==")
+        print(f"标题（{len(k['title'])}/{p['title_max']}）：{k['title']}")
+        if k["description"]:
+            print("简介：" + k["description"])
+        if k["tags"]:
+            print("话题：" + " ".join("#" + t for t in k["tags"]))
+        if p["chapters"] and k["chapters"]:
+            print("章节：\n" + k["chapters"])
+        for i in p["issues"]:
+            print(("✗ " if i["level"] == "error" else "! ") + i["text"])
+        for rec in p["records"]:
+            print(f"已发布 {rec['published_at']} {rec['url']}")
 
 
 def main() -> None:
@@ -774,6 +827,17 @@ def main() -> None:
     p_sm.add_argument("--all", action="store_true", help="连画图、语音等非对话模型也列出")
     p_sm.add_argument("--json", action="store_true")
 
+    p_pb = sub.add_parser("publish", help="发布包：查看各平台文案与封面 / 自动补封面 / 记录已发布")
+    p_pb.add_argument("action", nargs="?", choices=["show", "covers", "record"], default="show")
+    p_pb.add_argument("--episode", required=True)
+    p_pb.add_argument("--series")
+    p_pb.add_argument("--platform", choices=["douyin", "xiaohongshu", "bilibili"])
+    p_pb.add_argument("--ratio", action="append", choices=["4:3", "3:4"], help="covers：只生成指定比例，可重复")
+    p_pb.add_argument("--force", action="store_true", help="covers：覆盖已有的正式封面")
+    p_pb.add_argument("--link", default="", help="record：作品链接（直接粘抖音分享文案也行）")
+    p_pb.add_argument("--date", default=None, help="record：发布日期 YYYY-MM-DD，默认今天")
+    p_pb.add_argument("--json", action="store_true")
+
     args = ap.parse_args()
     client = HubClient(args.url, args.token, args.agent)
 
@@ -799,6 +863,8 @@ def main() -> None:
         cmd_search(client, args)
     elif args.cmd == "search-models":
         cmd_search_models(client, args)
+    elif args.cmd == "publish":
+        cmd_publish(client, args)
 
 
 if __name__ == "__main__":

@@ -380,18 +380,22 @@ def list_episodes(series_id: str | None = None, status: str | None = None) -> li
         ),
         com AS (
             SELECT episode_id, COUNT(*) AS n FROM comments WHERE status = 'open' GROUP BY episode_id
+        ),
+        pub AS (
+            SELECT episode_id, GROUP_CONCAT(DISTINCT platform) AS platforms FROM publish_records GROUP BY episode_id
         )
         SELECT {_EPISODE_LIST_COLS},
                s.name AS series_name,
                COALESCE(act.n, 0) AS asset_count, COALESCE(act.rej, 0) AS rejected_asset_count,
                cov.id AS cover_id, vid.id AS video_id, vid.logical_path AS video_path, vid.meta_json AS video_meta,
-               COALESCE(com.n, 0) AS open_comment_count
+               COALESCE(com.n, 0) AS open_comment_count, pub.platforms AS published_platforms
         FROM episodes e
         JOIN series s ON s.id = e.series_id
         LEFT JOIN act ON act.episode_id = e.id
         LEFT JOIN cov ON cov.episode_id = e.id AND cov.rn = 1
         LEFT JOIN vid ON vid.episode_id = e.id AND vid.rn = 1
         LEFT JOIN com ON com.episode_id = e.id
+        LEFT JOIN pub ON pub.episode_id = e.id
         {where_sql}
         ORDER BY {order}
     """
@@ -414,6 +418,7 @@ def list_episodes(series_id: str | None = None, status: str | None = None) -> li
                 "final_video_url": f"/files/{r['video_id']}" if r["video_id"] else None,
                 "video_kind": VIDEO_KIND.get(r["video_path"]) if r["video_id"] else None,
                 "duration_sec": vmeta.get("duration_sec"),
+                "published_platforms": sorted((r["published_platforms"] or "").split(",")) if r["published_platforms"] else [],
             }
         )
         out.append(item)
@@ -1294,7 +1299,7 @@ def resume_episode(episode_ref: str, series_id: str | None = None) -> dict[str, 
         cp = row["checkpoint_no"] or stage_meta["checkpoint"]
         next_step = f"正在等主人确认" + (f"第 {cp} 个确认点" if cp else "") + f"（{stage_meta['name']}）。先不要往下做，等状态变成 approved 或 changes_requested。"
     elif status == "published":
-        next_step = "这一期已经发布，没有待办。"
+        next_step = "这一期已经发布，制作上没有待办。"
     elif status == "approved":
         if next_stage:
             next_step = f"当前阶段「{stage_meta['name']}」已确认，进入下一阶段「{next_stage['name']}」：先 hub_claim_episode，再把 stage 改为 {stage + 1}。"
@@ -1306,6 +1311,16 @@ def resume_episode(episode_ref: str, series_id: str | None = None) -> dict[str, 
             next_step += f" 这一阶段做完后需要主人确认（第 {stage_meta['checkpoint']} 个确认点）：release 时设 checkpoint_status=waiting_review。"
     if pending_cnt and status not in ("published",):
         next_step += f"（另有 {pending_cnt} 张图还没被审，不影响继续。）"
+    publish_todo: list[str] = []
+    if "out/final.mp4" in present:
+        from . import publish
+
+        publish_todo = publish.missing_summary(row["id"])
+        if publish_todo and not todos and status != "waiting_review":
+            next_step += (
+                f" 发布包还差 {len(publish_todo)} 项（见 publish_todo）：文案用 hub_save_publish_kit 按平台写，"
+                "4:3 / 3:4 封面可以先用 hub_make_covers 自动生成，正式竖封面最好按封面配方渲染后传到 publish/cover-3x4.jpg。"
+            )
 
     return {
         "episode_id": row["id"],
@@ -1341,6 +1356,7 @@ def resume_episode(episode_ref: str, series_id: str | None = None) -> dict[str, 
             for c in comments
         ],
         "todos": todos,
+        "publish_todo": publish_todo,
         "recent_activity": [dict(r) for r in recent],
         "suggested_next_step": next_step,
     }

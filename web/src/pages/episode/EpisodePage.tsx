@@ -23,10 +23,11 @@ import { ProgressTab } from "./ProgressTab";
 import { MoreActions } from "./MoreActions";
 
 const DocsTab = lazy(() => import("./DocsTab"));
+const PublishTab = lazy(() => import("./PublishTab"));
 const Lightbox = lazy(() => import("../../components/Lightbox"));
 
-type Tab = "shots" | "assets" | "docs" | "progress";
-const TABS: Tab[] = ["shots", "assets", "docs", "progress"];
+type Tab = "shots" | "assets" | "publish" | "docs" | "progress";
+const TABS: Tab[] = ["shots", "assets", "publish", "docs", "progress"];
 const VIDEO_ORDER = Object.keys(VIDEO_NAMES);
 const COVER_ORDER = ["publish/cover.jpg", "out/cover.png", "out/cover.jpg", "public/assets/shots/cover-bg.png"];
 
@@ -58,7 +59,7 @@ export default function EpisodePage({
       if (detail.series_id !== seriesId) throw new ApiError(404, "not found");
       const [c, d] = await Promise.all([
         api.listComments(detail.id),
-        api.getDocs(detail.id, ["publish/bilibili.md", "shots.json"]),
+        api.getDocs(detail.id, ["publish/bilibili.md", "publish/douyin.md", "shots.json"]),
       ]);
       setEp(detail);
       setComments(c.comments);
@@ -108,7 +109,7 @@ export default function EpisodePage({
     }
     return m;
   }, [groups]);
-  const chapters = useMemo(() => parseChapters(docs["publish/bilibili.md"]), [docs]);
+  const chapters = useMemo(() => parseChapters(docs["publish/bilibili.md"] || docs["publish/douyin.md"]), [docs]);
   const shotInfo = useMemo(() => parseShots(docs["shots.json"]), [docs]);
 
   if (missing) {
@@ -181,6 +182,7 @@ export default function EpisodePage({
           items={[
             { id: "shots", label: "镜头" },
             { id: "assets", label: "素材" },
+            { id: "publish", label: "发布" },
             { id: "docs", label: "文稿" },
             { id: "progress", label: "进度" },
           ]}
@@ -195,6 +197,11 @@ export default function EpisodePage({
             caption={(g) => (isShotImage(g.active) ? shotInfo[shotKey(g.active)]?.narration : undefined)}
             emptyText="这一期还没有素材"
           />
+        )}
+        {tab === "publish" && (
+          <Suspense fallback={<p className="text-sm text-[var(--text-muted)]">正在读取…</p>}>
+            <PublishTab ep={ep} />
+          </Suspense>
         )}
         {tab === "docs" && (
           <Suspense fallback={<p className="text-sm text-[var(--text-muted)]">正在读取…</p>}>

@@ -50,8 +50,13 @@ export const DOC_NAMES: Record<string, string> = {
   "shots.json": "镜头表",
   "src/data/timeline.json": "时间轴",
   "qc/report.md": "质检报告",
-  "publish/bilibili.md": "发布文案",
+  "publish/douyin.md": "抖音文案",
+  "publish/xiaohongshu.md": "小红书文案",
+  "publish/bilibili.md": "B站文案",
+  "publish/legacy-combined.md": "旧版合并文案",
 };
+
+export const PLATFORM_NAMES: Record<string, string> = { douyin: "抖音", xiaohongshu: "小红书", bilibili: "B站" };
 
 export const DOC_ORDER = Object.keys(DOC_NAMES);
 

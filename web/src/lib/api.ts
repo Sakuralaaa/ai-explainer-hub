@@ -1,4 +1,4 @@
-import type { ActivityLog, ApiToken, Asset, Changes, Comment, Episode, SearchModel, SearchResult, SearchSettings, Series, StageMeta } from "./types";
+import type { ActivityLog, ApiToken, Asset, Changes, Comment, Episode, PlatformId, PublishKit, PublishOverview, SearchModel, SearchResult, SearchSettings, Series, StageMeta } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -110,6 +110,18 @@ export const api = {
   searchTest: (p: { base_url?: string; api_key?: string; model?: string } = {}) =>
     req<{ ok: boolean; message: string; model_found: boolean }>("/api/search/test", json("POST", p)),
   search: (p: { query: string; claim?: string }) => req<SearchResult>("/api/search", json("POST", p)),
+
+  publish: (id: string) => req<PublishOverview>(`/api/episodes/${enc(id)}/publish`),
+  savePublishKit: (id: string, platform: PlatformId, kit: Partial<PublishKit>) =>
+    req<PublishOverview>(`/api/episodes/${enc(id)}/publish/${platform}`, json("PUT", kit)),
+  makeCovers: (id: string, ratios?: string[], force = false) =>
+    req<{ generated: { ratio: string; auto: string }[]; skipped: { ratio: string; reason: string }[]; overview: PublishOverview }>(
+      `/api/episodes/${enc(id)}/publish-covers`,
+      json("POST", { ratios, force })
+    ),
+  addPublishRecord: (id: string, p: { platform: PlatformId; url?: string; published_at?: string; note?: string }) =>
+    req<PublishOverview>(`/api/episodes/${enc(id)}/publish-records`, json("POST", p)),
+  deletePublishRecord: (recordId: string) => req<PublishOverview>(`/api/publish-records/${enc(recordId)}`, { method: "DELETE" }),
 };
 
 export const fileUrl = (id: string) => `/files/${enc(id)}`;

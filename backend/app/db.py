@@ -154,6 +154,21 @@ MIGRATIONS: list[str] = [
         updated_at TEXT NOT NULL
     );
     """,
+    # 4: where and when each episode went out (one row per platform post)
+    """
+    CREATE TABLE IF NOT EXISTS publish_records (
+        id TEXT PRIMARY KEY,
+        series_id TEXT NOT NULL,
+        episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        published_at TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT 'owner',
+        created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_publish_records_episode ON publish_records(episode_id, platform);
+    """,
 ]
 
 

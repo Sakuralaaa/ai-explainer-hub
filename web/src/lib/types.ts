@@ -51,7 +51,79 @@ export interface Episode {
   final_video_url?: string | null;
   video_kind?: "final" | "sample" | "render" | null;
   duration_sec?: number | null;
+  published_platforms?: string[];
   assets?: Asset[];
+}
+
+export type PlatformId = "douyin" | "xiaohongshu" | "bilibili";
+
+export interface PublishKit {
+  title: string;
+  alt_titles: string[];
+  description: string;
+  tags: string[];
+  chapters: string;
+  pinned_comment: string;
+}
+
+export interface PublishIssue {
+  level: "error" | "warn";
+  field: "title" | "description" | "tags" | "chapters" | "covers";
+  text: string;
+}
+
+export interface PublishRecord {
+  id: string;
+  platform: PlatformId;
+  platform_name: string;
+  url: string;
+  published_at: string;
+  note: string;
+  created_at: string;
+}
+
+export interface PublishPlatform {
+  id: PlatformId;
+  name: string;
+  doc: string;
+  title_max: number;
+  desc_max: number;
+  tags_max: number;
+  chapters: boolean;
+  covers: string[];
+  declaration: string;
+  kit: PublishKit;
+  source: "doc" | "legacy" | "empty";
+  issues: PublishIssue[];
+  ready: boolean;
+  records: PublishRecord[];
+}
+
+export interface CoverSlot {
+  ratio: "16:9" | "4:3" | "3:4";
+  label: string;
+  asset: null | {
+    id: string;
+    logical_path: string;
+    url: string;
+    version: number;
+    size_bytes: number;
+    auto: "crop" | "layout" | "stacked" | null;
+    created_at: string;
+  };
+}
+
+export interface PublishOverview {
+  episode_id: string;
+  series_id: string;
+  title: string;
+  episode_no: number;
+  has_video: boolean;
+  duration_sec: number | null;
+  covers: CoverSlot[];
+  can_layout_3x4: boolean;
+  platforms: PublishPlatform[];
+  records: PublishRecord[];
 }
 
 export type ReviewStatus = "pending" | "approved" | "rejected";

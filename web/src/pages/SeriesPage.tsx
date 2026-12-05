@@ -19,11 +19,12 @@ import { TextArea } from "../ui/Field";
 import { Tabs } from "../ui/Tabs";
 import { FilterPill } from "../ui/Chip";
 
-type StatusFilter = "all" | "waiting" | "working" | "done";
+type StatusFilter = "all" | "waiting" | "working" | "topublish" | "done";
 const STATUS_FILTERS: { id: StatusFilter; label: string; test: (e: Episode) => boolean }[] = [
   { id: "all", label: "全部", test: () => true },
   { id: "waiting", label: "待我确认", test: (e) => e.checkpoint_status === "waiting_review" },
   { id: "working", label: "制作中", test: (e) => e.checkpoint_status === "working" || e.checkpoint_status === "changes_requested" },
+  { id: "topublish", label: "成片待发布", test: (e) => e.video_kind === "final" && !e.published_platforms?.length },
   { id: "done", label: "已完成", test: (e) => e.checkpoint_status === "approved" || e.checkpoint_status === "published" || e.video_kind === "final" },
 ];
 

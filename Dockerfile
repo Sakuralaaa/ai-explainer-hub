@@ -32,8 +32,12 @@ COPY --from=py-deps /opt/venv /opt/venv
 COPY backend ./backend
 COPY cli ./cli
 COPY --from=web-build /src/web/dist ./web/dist
+# One CJK font (Noto Sans SC Black, OFL) for laying out the 3:4 publish cover; pinned and checksummed.
+ADD --checksum=sha256:ccb496022356b7dd14d117538a472ae40feff8f6e8f3fe8bffc5616785d2f3f9 \
+    https://raw.githubusercontent.com/notofonts/noto-cjk/165c01b46ea533872e002e0785ff17e44f6d97d8/Sans/SubsetOTF/SC/NotoSansSC-Black.otf \
+    /app/fonts/NotoSansSC-Black.otf
 
-RUN mkdir -p /data/blobs && chmod +x /app/cli/explainer_hub.py
+RUN mkdir -p /data/blobs && chmod +x /app/cli/explainer_hub.py && chmod 644 /app/fonts/NotoSansSC-Black.otf
 
 EXPOSE 8787
 VOLUME ["/data"]

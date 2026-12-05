@@ -146,6 +146,14 @@ MIGRATIONS: list[str] = [
     CREATE INDEX IF NOT EXISTS idx_episodes_updated ON episodes(updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_episodes_status ON episodes(checkpoint_status);
     """,
+    # 3: small key/value store for hub-wide settings (e.g. the search assistant's gateway config)
+    """
+    CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+    );
+    """,
 ]
 
 

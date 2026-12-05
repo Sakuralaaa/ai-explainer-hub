@@ -15,6 +15,9 @@
   python3 explainer_hub.py resume --episode ep01-llm-vs-agent          # 接手前看进度、待办和下一步
   python3 explainer_hub.py comments --episode ep01-llm-vs-agent        # 主人在成片上留的时间点意见
   python3 explainer_hub.py resolve-comment <留言ID> --note "已重新对齐字幕"
+  python3 explainer_hub.py search "GPT-4 是哪年发布的？"                 # 联网搜索（主人在网页上配置的搜索模型）
+  python3 explainer_hub.py search --claim "Transformer 论文发表于 2017 年"   # 核实一句说法，返回 成立/部分成立/不成立/无法确认
+  python3 explainer_hub.py search-models                                 # 网关当前可用的搜索模型
 """
 from __future__ import annotations
 
@@ -94,7 +97,7 @@ class HubClient:
             h.update(extra)
         return h
 
-    def request_json(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+    def request_json(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: int = 180) -> Any:
         url = f"{self.base_url}{path}"
         data = None
         headers = self._headers()
@@ -103,7 +106,7 @@ class HubClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as e:
@@ -630,6 +633,61 @@ def cmd_resolve_comment(client: HubClient, args: argparse.Namespace) -> None:
     print(f"[{c['timecode']}] {c['text']} -> {'已处理' if c['status'] == 'resolved' else '重新打开'}")
 
 
+def _detail(e_text: str) -> str:
+    try:
+        d = json.loads(e_text).get("detail")
+        return d if isinstance(d, str) else e_text
+    except (ValueError, AttributeError):
+        return e_text
+
+
+def cmd_search(client: HubClient, args: argparse.Namespace) -> None:
+    query = " ".join(args.query).strip()
+    if not query and not args.claim:
+        sys.exit("要搜什么？给一个问题，或者用 --claim 传一句待核实的说法")
+    body: dict[str, Any] = {"query": query, "claim": args.claim or "", "context": args.context or ""}
+    if args.context and args.context.startswith("@"):
+        body["context"] = Path(args.context[1:]).read_text(encoding="utf-8")
+    if args.model:
+        body["model"] = args.model
+    if args.timeout:
+        body["timeout_sec"] = args.timeout
+    wait = (args.timeout or 1800) + 30
+    if not args.json:
+        print("搜索中，多智能体模型可能要一两分钟……", file=sys.stderr)
+    try:
+        r = client.request_json("POST", "/api/search", body, timeout=wait)
+    except SystemExit as e:
+        msg = str(e)
+        if ": " in msg:
+            msg = _detail(msg.split(": ", 1)[1])
+        sys.exit(msg if msg.startswith("搜索") else f"搜索失败：{msg}")
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    if r.get("verdict") and not r["answer"].lstrip().startswith("判定"):
+        print(f"判定：{r['verdict']}\n")
+    print(r["answer"].strip())
+    if r.get("sources"):
+        print("\n--- 来源 ---")
+        for i, src in enumerate(r["sources"], 1):
+            print(f"[{i}] {src.get('title') or src['url']}" + (f"  {src['url']}" if src.get("title") else ""))
+    print(f"\n（{r.get('model')}，用时 {r.get('elapsed_ms', 0) / 1000:.1f} 秒）", file=sys.stderr)
+
+
+def cmd_search_models(client: HubClient, args: argparse.Namespace) -> None:
+    r = client.request_json("POST", "/api/search/models", {})
+    if args.json:
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return
+    for m in r.get("models", []):
+        if not m.get("chat") and not args.all:
+            continue
+        flag = "★" if m.get("recommended") else " "
+        sel = "  ← 当前选用" if m["id"] == r.get("selected") else ""
+        print(f"{flag} {m['id']}{sel}")
+
+
 def main() -> None:
     load_dotenv(Path.cwd())
     ap = argparse.ArgumentParser(description="AI Explainer Hub 同步 CLI")
@@ -704,6 +762,18 @@ def main() -> None:
     p_rc.add_argument("--note", default="", help="怎么改的，一句话")
     p_rc.add_argument("--reopen", action="store_true")
 
+    p_se = sub.add_parser("search", help="联网搜索 / 核实事实（用主人在网页上配置的搜索模型）")
+    p_se.add_argument("query", nargs="*", help="要搜索的问题")
+    p_se.add_argument("--claim", default="", help="待核实的说法；传了就返回 成立/部分成立/不成立/无法确认")
+    p_se.add_argument("--context", default="", help="补充背景，或 @路径 读取文件")
+    p_se.add_argument("--model", default="", help="临时换一个模型（默认用主人选好的）")
+    p_se.add_argument("--timeout", type=int, default=0, help="最长等待秒数（默认用主人设置的）")
+    p_se.add_argument("--json", action="store_true", help="输出原始 JSON")
+
+    p_sm = sub.add_parser("search-models", help="列出网关当前可用的搜索模型（★ 为推荐）")
+    p_sm.add_argument("--all", action="store_true", help="连画图、语音等非对话模型也列出")
+    p_sm.add_argument("--json", action="store_true")
+
     args = ap.parse_args()
     client = HubClient(args.url, args.token, args.agent)
 
@@ -725,6 +795,10 @@ def main() -> None:
         cmd_comments(client, args)
     elif args.cmd == "resolve-comment":
         cmd_resolve_comment(client, args)
+    elif args.cmd == "search":
+        cmd_search(client, args)
+    elif args.cmd == "search-models":
+        cmd_search_models(client, args)
 
 
 if __name__ == "__main__":

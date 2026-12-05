@@ -1,4 +1,4 @@
-import type { ActivityLog, ApiToken, Asset, Changes, Comment, Episode, Series, StageMeta } from "./types";
+import type { ActivityLog, ApiToken, Asset, Changes, Comment, Episode, SearchModel, SearchResult, SearchSettings, Series, StageMeta } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -101,6 +101,15 @@ export const api = {
   listTokens: () => req<{ tokens: ApiToken[] }>("/api/tokens"),
   createToken: (name: string) => req<{ token: string; name: string }>("/api/tokens", json("POST", { name })),
   revokeToken: (id: string) => req<{ ok: boolean }>(`/api/tokens/${enc(id)}`, { method: "DELETE" }),
+
+  searchSettings: () => req<SearchSettings>("/api/search/settings"),
+  saveSearchSettings: (p: Partial<{ base_url: string; api_key: string; clear_key: boolean; model: string; system_prompt: string; timeout_sec: number }>) =>
+    req<SearchSettings>("/api/search/settings", json("PUT", p)),
+  searchModels: (p: { base_url?: string; api_key?: string } = {}) =>
+    req<{ models: SearchModel[]; count: number; selected: string }>("/api/search/models", json("POST", p)),
+  searchTest: (p: { base_url?: string; api_key?: string; model?: string } = {}) =>
+    req<{ ok: boolean; message: string; model_found: boolean }>("/api/search/test", json("POST", p)),
+  search: (p: { query: string; claim?: string }) => req<SearchResult>("/api/search", json("POST", p)),
 };
 
 export const fileUrl = (id: string) => `/files/${enc(id)}`;

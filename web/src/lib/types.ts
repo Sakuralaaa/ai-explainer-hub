@@ -126,3 +126,29 @@ export interface AssetGroup {
   active: Asset;
   versions: Asset[];
 }
+
+export interface SearchSettings {
+  base_url: string;
+  model: string;
+  system_prompt: string;
+  default_system_prompt: string;
+  timeout_sec: number;
+  has_key: boolean;
+  key_masked: string;
+  key_source: "saved" | "env" | "";
+  configured: boolean;
+}
+
+export interface SearchModel {
+  id: string;
+  recommended: boolean;
+  chat: boolean;
+}
+
+export interface SearchResult {
+  answer: string;
+  sources: { url: string; title: string }[];
+  model: string;
+  elapsed_ms: number;
+  verdict?: string | null;
+}

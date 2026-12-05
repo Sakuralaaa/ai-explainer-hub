@@ -8,6 +8,7 @@ import { useToast } from "../lib/toast";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Field";
 import { Modal } from "../ui/Modal";
+import SearchSettings from "../components/SearchSettings";
 
 function configSnippet(token: string, name: string) {
   return JSON.stringify(
@@ -138,6 +139,8 @@ export default function SettingsModal({ onClose, onLoggedOut }: { onClose: () =>
             </ul>
           )}
         </section>
+
+        <SearchSettings />
 
         <section className="border-t border-[var(--border)] pt-4">
           <Button variant="ghost" icon={<LogOut className="h-4 w-4" />} onClick={logout}>

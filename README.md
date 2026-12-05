@@ -39,6 +39,8 @@ hub.yourdomain.com {
 | `HUB_API_TOKEN` | 可选，一把固定的助手钥匙；也可以在网页「设置 → 连接助手」随时生成/停用 |
 | `HUB_PUBLIC_URL` | 可选，对外访问地址（如 `https://hub.yourdomain.com`）。给助手生成上传/下载链接时用；不填则按请求地址推断 |
 | `HUB_MAX_UPLOAD_MB` | 单文件上限，默认 512 |
+| `HUB_SEARCH_BASE_URL` / `HUB_SEARCH_API_KEY` / `HUB_SEARCH_MODEL` | 可选，联网搜索助手的默认网关地址、密钥、模型（见第五节；更推荐在网页里填） |
+| `HUB_SEARCH_TIMEOUT` | 可选，单次搜索最长等待秒数，默认 600（10–1800） |
 
 **升级**：`docker compose pull && docker compose up -d`。数据库结构只做增量变更，启动时自动迁移，老数据不用动。
 
@@ -110,6 +112,7 @@ claude mcp add --transport http ai-explainer-hub https://hub.yourdomain.com/mcp 
 | `hub_claim_episode` / `hub_release_episode` | 认领 / 交接 |
 | `hub_list_assets` / `hub_activate_asset_version` | 素材清单 / 切回历史版本 |
 | `hub_list_activity` | 动态记录 |
+| `hub_web_search` / `hub_search_models` | 联网搜索、核实事实 / 查看可用的搜索模型（见第五节） |
 
 另外还提供 MCP 资源（`resources/list`、`resources/read`）：
 
@@ -143,7 +146,55 @@ python3 explainer_hub.py upload --scope episode --series ai-dabaihua --episode e
 
 ---
 
-## 五、本地开发
+## 五、联网搜索助手（可选）
+
+让助手们能联网查资料、互相核对事实：Hub 把问题转给一个 **OpenAI 兼容的网关**（例如 [grok2api](https://github.com/Sakuralaaa/grok2api-chenyme)），由网关里的模型实时联网搜索，返回带来源链接的中文回答。Agent 通过 MCP 或命令行调用，不需要各自去配网关密钥。
+
+### 配置（网页上点几下）
+
+1. 在网关里准备一把客户端密钥（grok2api 管理端「客户端密钥」里生成的 `g2a_…`），并确认网关接入了 Console 账号。
+2. 打开 Hub 网页 → 右上角齿轮「设置」→「搜索助手」：
+   - **接口地址**：网关的地址，例如 `https://g2a.yourdomain.com`（带不带 `/v1` 都行）。Hub 在 Docker 里时，不能写 `127.0.0.1`，要写 Hub 容器能访问到的地址（同一台机器可以给 Hub 的 compose 加 `extra_hosts: ["host.docker.internal:host-gateway"]` 后写 `http://host.docker.internal:网关端口`，或者把两个容器放进同一个 Docker 网络、直接写网关的服务名）。
+   - **密钥**：粘贴网关密钥。只保存在服务器上，网页和接口只显示打码后的样子。
+   - 点 **「获取模型」**：从网关实时拉取模型列表（不写死模型名，网关以后换模型重新点一下即可）。名字里带 `multi-agent` 的会排在「推荐」组，例如 grok2api Console 链路的 `grok-4.20-multi-agent-0309`。画图、视频、语音模型不会出现在下拉框里。
+   - 选好模型 → **「保存」** → **「测试」** 看是否连通、模型是否可用。保存后下面会出现「试一试」，可以直接搜一句看效果。
+3. 也可以用环境变量给默认值：`HUB_SEARCH_BASE_URL`、`HUB_SEARCH_API_KEY`、`HUB_SEARCH_MODEL`、`HUB_SEARCH_TIMEOUT`。网页里保存过的值优先。
+
+> grok2api 的 Console 链路会给每次对话自动打开网页搜索和 X 搜索；多智能体模型会多个子代理并行查证，比较慢，一次可能要一到几分钟。如果 Hub 前面有 Nginx / Cloudflare 等反向代理，记得把读超时调大（例如 `proxy_read_timeout 600s;`），否则长搜索会被代理掐断。
+
+### Agent 怎么用
+
+**MCP 工具 `hub_web_search`**（已在 `/mcp` 里，连上 Hub 的助手直接能看到）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `query` | 要搜索的问题 |
+| `claim` | 可选，待核实的一句说法。传了就进入核实模式，返回 `verdict`：成立 / 部分成立 / 不成立 / 无法确认 |
+| `context` | 可选，补充背景（对方会独立搜索，不会照单全收） |
+| `model` | 可选，临时换一个模型（以 `hub_search_models` 返回的名字为准），不传用主人选好的 |
+| `timeout_sec` | 可选，最长等待秒数 |
+
+`query` 和 `claim` 至少传一个。返回：`answer`（回答正文，第一行是「结论：」或「判定：」）、`sources`（来源列表 `[{url, title}]`）、`model`、`elapsed_ms`，核实模式另有 `claim`、`verdict`。
+
+`hub_search_models` 列出网关当前可用的模型（`recommended` 为推荐）和主人当前选用的 `selected`。
+
+**命令行**：
+
+```bash
+python3 explainer_hub.py search "Transformer 是哪年由谁提出的？"
+python3 explainer_hub.py search --claim "Transformer 论文发表于 2018 年"      # 核实一句说法
+python3 explainer_hub.py search --claim "…" --context @notes.md --json       # 带背景文件，输出 JSON
+python3 explainer_hub.py search "…" --model grok-4.20-multi-agent-0309       # 临时换模型
+python3 explainer_hub.py search-models                                      # ★ 为推荐，← 为当前选用
+```
+
+**HTTP**（带 `Authorization: Bearer <Hub 钥匙>`）：`POST /api/search`，body `{"query": "...", "claim": "...", "context": "...", "model": "..."}`。
+
+助手用的 Hub 钥匙只能用搜索，不能查看或修改网关密钥；搜索设置只有主人在网页上能改。
+
+---
+
+## 六、本地开发
 
 ```bash
 # 后端

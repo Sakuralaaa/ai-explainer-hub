@@ -13,5 +13,10 @@ services:
       HUB_COOKIE_SECURE: ${HUB_COOKIE_SECURE:-auto}
       HUB_SESSION_TTL_HOURS: ${HUB_SESSION_TTL_HOURS:-168}
       HUB_MAX_UPLOAD_MB: ${HUB_MAX_UPLOAD_MB:-512}
+      # 联网搜索助手（可选，也可以在网页「设置 → 搜索助手」里填）
+      HUB_SEARCH_BASE_URL: ${HUB_SEARCH_BASE_URL:-}
+      HUB_SEARCH_API_KEY: ${HUB_SEARCH_API_KEY:-}
+      HUB_SEARCH_MODEL: ${HUB_SEARCH_MODEL:-}
+      HUB_SEARCH_TIMEOUT: ${HUB_SEARCH_TIMEOUT:-600}
     volumes:
       - ./data:/data

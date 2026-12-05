@@ -6,10 +6,11 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
 from .auth import AuthPrincipal, require_auth
-from . import service
+from . import search, service
 from .config import get_settings
 from .signing import sign
 from .storage import blob_path, guess_mime, store_bytes
@@ -20,9 +21,39 @@ DOWNLOAD_LINK_TTL = 60 * 60
 
 router = APIRouter()
 
+SLOW_TOOLS = {"hub_web_search", "hub_search_models"}
+
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "hub_web_search",
+        "description": (
+            "联网搜索 / 交叉核实事实。把问题交给主人配置的搜索模型（例如网关里的多智能体模型），"
+            "它会实时联网搜索，返回带来源链接的回答。适合：写稿、做调研时核对数据、日期、引语、最新进展，"
+            "或者用另一个模型独立复核你自己的结论。\n"
+            "- 只问问题：传 query。\n"
+            "- 核实一句说法：传 claim（可再加 query 说明关注点），结果里 verdict 为 成立/部分成立/不成立/无法确认。\n"
+            "- context 可放你已知的背景，帮助对方理解，但对方会独立搜索、不会照单全收。\n"
+            "返回 answer（中文回答）、sources（来源 url/title 列表）、model、elapsed_ms。"
+            "多智能体模型较慢，可能要一到几分钟，请耐心等待，不要重复调用。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "要搜索的问题"},
+                "claim": {"type": "string", "description": "可选：待核实的说法，传了就进入核实模式并返回 verdict"},
+                "context": {"type": "string", "description": "可选：补充背景"},
+                "model": {"type": "string", "description": "可选：临时换一个模型（名字以 hub_search_models 返回的为准），不传用主人选好的"},
+                "timeout_sec": {"type": "integer", "description": "可选：最长等待秒数（10–1800），默认用主人设置的"},
+            },
+        },
+    },
+    {
+        "name": "hub_search_models",
+        "description": "列出搜索网关当前可用的模型（recommended=true 的是推荐用来联网搜索的多智能体模型）以及主人当前选用的 selected。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "hub_resume",
         "description": "接着做某一期之前先调这个：一次返回当前阶段、确认点状态、交接说明、被打回的镜头（含意见）、成片上未处理的时间点留言、待办清单 todos 和一句建议的下一步。",
@@ -375,6 +406,16 @@ def _download_file(args: dict[str, Any], request: Request) -> Any:
 
 
 def _dispatch_tool(name: str, args: dict[str, Any], actor: str, request: Request) -> Any:
+    if name == "hub_web_search":
+        return search.run_search(
+            str(args.get("query") or ""),
+            claim=str(args.get("claim") or ""),
+            context=str(args.get("context") or ""),
+            model=args.get("model") or None,
+            timeout_sec=args.get("timeout_sec") or None,
+        )
+    if name == "hub_search_models":
+        return search.list_models()
     if name == "hub_resume":
         return service.resume_episode(args["episode_id"], series_id=args.get("series_id"))
     if name == "hub_upload_file":
@@ -595,8 +636,8 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {"listChanged": False}, "resources": {"listChanged": False}},
-                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.4"},
-                    "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。",
+                    "serverInfo": {"name": "ai-explainer-hub", "version": "0.3.5"},
+                    "instructions": "接手某一期前先调用 hub_resume；开工前 hub_claim_episode，收工时 hub_release_episode 写交接说明。需要联网查证事实时用 hub_web_search。",
                 },
             }
         )
@@ -623,7 +664,11 @@ async def mcp_endpoint(request: Request, principal: AuthPrincipal = Depends(requ
         tool_name = params.get("name", "")
         tool_args = params.get("arguments") or {}
         try:
-            result = _dispatch_tool(tool_name, tool_args, principal.actor, request)
+            if tool_name in SLOW_TOOLS:
+                # Network-bound (can take minutes): keep the event loop free for everyone else.
+                result = await run_in_threadpool(_dispatch_tool, tool_name, tool_args, principal.actor, request)
+            else:
+                result = _dispatch_tool(tool_name, tool_args, principal.actor, request)
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",

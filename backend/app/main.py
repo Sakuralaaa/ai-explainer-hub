@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.gzip import GZipMiddleware
 
-from . import mcp, service
+from . import mcp, search, service
 from .auth import (
     AuthPrincipal,
     authenticate_request,
@@ -43,7 +43,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="AI Explainer Hub", version="0.3.4", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="AI Explainer Hub", version="0.3.5", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.include_router(mcp.router)
 
 
@@ -147,7 +147,7 @@ class BatchReviewBody(BaseModel):
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.4"}
+    return {"ok": True, "service": "ai-explainer-hub", "version": "0.3.5"}
 
 
 @app.get("/api/stats")
@@ -220,6 +220,69 @@ def revoke_token(token_id: str, _: AuthPrincipal = Depends(require_auth)) -> dic
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Token 不存在或已吊销")
     return {"ok": True}
+
+
+# ---------- Search assistant (联网搜索助手, OpenAI-compatible gateway) ----------
+
+class SearchSettingsBody(BaseModel):
+    base_url: str | None = None
+    api_key: str | None = None
+    clear_key: bool = False
+    model: str | None = None
+    system_prompt: str | None = None
+    timeout_sec: int | None = None
+
+
+class SearchProbeBody(BaseModel):
+    # Optional: try a URL/key before saving them. Empty -> use the saved ones.
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+
+
+class SearchBody(BaseModel):
+    query: str = ""
+    claim: str = ""
+    context: str = ""
+    model: str | None = None
+    timeout_sec: int | None = None
+
+
+def _require_owner(principal: AuthPrincipal) -> None:
+    if principal.kind == "api_token":
+        raise HTTPException(status_code=403, detail="搜索助手的设置只能由主人在网页上修改")
+
+
+@app.get("/api/search/settings")
+def api_search_settings(_: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    return search.public_settings()
+
+
+@app.put("/api/search/settings")
+def api_update_search_settings(body: SearchSettingsBody, principal: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    _require_owner(principal)
+    return search.update_settings(body.model_dump())
+
+
+@app.post("/api/search/models")
+def api_search_models(body: SearchProbeBody | None = None, principal: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    body = body or SearchProbeBody()
+    if body.base_url or body.api_key:
+        _require_owner(principal)
+    return search.list_models(body.base_url, body.api_key)
+
+
+@app.post("/api/search/test")
+def api_search_test(body: SearchProbeBody | None = None, principal: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    body = body or SearchProbeBody()
+    if body.base_url or body.api_key:
+        _require_owner(principal)
+    return search.test_connection(body.base_url, body.api_key, body.model)
+
+
+@app.post("/api/search")
+def api_search(body: SearchBody, _: AuthPrincipal = Depends(require_auth)) -> dict[str, Any]:
+    return search.run_search(body.query, claim=body.claim, context=body.context, model=body.model, timeout_sec=body.timeout_sec)
 
 
 # ---------- Series ----------
